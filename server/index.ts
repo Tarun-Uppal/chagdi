@@ -13,7 +13,7 @@ import { SqliteStore } from './sqliteStore.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const port = Number(process.env.PORT ?? 3001)
-const store = await storeFromEnv({ ...process.env, DB_PATH: process.env.DB_PATH ?? join(root, 'data/chaggdi.db') })
+const store = await storeFromEnv({ ...process.env, DB_PATH: process.env.DB_PATH ?? join(root, 'data/chagdi.db') })
 const service = createService({ store })
 
 const app = express()
@@ -41,5 +41,5 @@ if (store instanceof SqliteStore) {
 }
 
 app.listen(port, () => {
-  console.log(`Chaggdi server listening on http://localhost:${port} (${store.constructor.name})`)
+  console.log(`Chagdi server listening on http://localhost:${port} (${store.constructor.name})`)
 })

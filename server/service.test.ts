@@ -1,25 +1,28 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Redis } from '@upstash/redis'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { RULES, type RoomView } from '../shared/game/index.ts'
 import type { ApiName, ClientAction, Outcome, Session } from '../shared/protocol.ts'
 import { handleApi } from './api.ts'
-import { RedisStore } from './redisStore.ts'
-import { type ChaggdiService, createService } from './service.ts'
+import { RedisStore, tcpEval, upstashEval } from './redisStore.ts'
+import { type ChagdiService, createService } from './service.ts'
 import { SqliteStore } from './sqliteStore.ts'
 import type { RoomStore } from './store.ts'
 
-// Runs against SQLite always, and against Redis too when TEST_UPSTASH_URL /
-// TEST_UPSTASH_TOKEN point at an Upstash-compatible REST endpoint.
-const dir = mkdtempSync(join(tmpdir(), 'chaggdi-'))
+// Runs against SQLite always; against Redis over TCP when TEST_REDIS_URL is set;
+// and against Upstash's REST API when TEST_UPSTASH_URL / TEST_UPSTASH_TOKEN are set.
+const dir = mkdtempSync(join(tmpdir(), 'chagdi-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const backends: [string, () => RoomStore][] = [['sqlite', () => new SqliteStore(join(dir, `${Math.random()}.db`))]]
+if (process.env.TEST_REDIS_URL) {
+  const evaluate = tcpEval(process.env.TEST_REDIS_URL)
+  backends.push(['redis (REDIS_URL)', () => new RedisStore(evaluate)])
+}
 if (process.env.TEST_UPSTASH_URL && process.env.TEST_UPSTASH_TOKEN) {
-  const redis = new Redis({ url: process.env.TEST_UPSTASH_URL, token: process.env.TEST_UPSTASH_TOKEN, automaticDeserialization: false })
-  backends.push(['redis', () => new RedisStore(redis)])
+  const evaluate = upstashEval(process.env.TEST_UPSTASH_URL, process.env.TEST_UPSTASH_TOKEN)
+  backends.push(['redis (Upstash REST)', () => new RedisStore(evaluate)])
 }
 
 type Res = { ok: boolean; error?: string; code?: string; session?: Session; outcome?: Outcome; status?: number }
@@ -27,7 +30,7 @@ const NAMES = ['Tarun', 'Priya', 'Arjun', 'Meera', 'Kabir', 'Sana']
 
 describe.each(backends)('service on %s', (_name, makeStore) => {
   let store: RoomStore
-  let service: ChaggdiService
+  let service: ChagdiService
   let t: number
   let sessions: Session[]
 

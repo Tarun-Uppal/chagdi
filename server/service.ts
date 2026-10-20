@@ -168,4 +168,4 @@ export function createService({ store, now = Date.now, rng = secureRng }: Servic
   }
 }
 
-export type ChaggdiService = ReturnType<typeof createService>
+export type ChagdiService = ReturnType<typeof createService>

@@ -9,7 +9,7 @@ RUN npm run build && npm prune --omit=dev
 
 ENV NODE_ENV=production \
     PORT=3001 \
-    DB_PATH=/data/chaggdi.db
+    DB_PATH=/data/chagdi.db
 VOLUME /data
 EXPOSE 3001
 CMD ["npm", "start"]

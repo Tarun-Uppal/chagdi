@@ -1,7 +1,7 @@
 import { GameError } from '../shared/game/index.ts'
 import type { ApiName } from '../shared/protocol.ts'
 import { RedisStore } from './redisStore.ts'
-import { type ChaggdiService, createService } from './service.ts'
+import { type ChagdiService, createService } from './service.ts'
 import type { RoomStore } from './store.ts'
 
 export const API_NAMES: readonly ApiName[] = ['create', 'join', 'poll', 'action']
@@ -9,7 +9,7 @@ export const API_NAMES: readonly ApiName[] = ['create', 'join', 'poll', 'action'
 const STATUS: Record<string, number> = { NOT_FOUND: 404, GONE: 410, BUSY: 409, CONFIG: 500 }
 
 /** Runs one API call and maps game errors to HTTP status codes. */
-export async function handleApi(service: ChaggdiService, name: ApiName, body: unknown): Promise<{ status: number; body: object }> {
+export async function handleApi(service: ChagdiService, name: ApiName, body: unknown): Promise<{ status: number; body: object }> {
   try {
     const result = await service[name](body as never)
     return { status: 200, body: { ok: true, ...result } }
@@ -29,18 +29,18 @@ export async function storeFromEnv(env: NodeJS.ProcessEnv = process.env): Promis
   if (redis) return redis
   if (env.VERCEL) {
     throw new GameError(
-      'No database configured. Add Upstash Redis to this Vercel project (Storage → Marketplace) and redeploy.',
+      'No database configured. Set REDIS_URL (or Upstash REST credentials) in the Vercel project and redeploy.',
       'CONFIG',
     )
   }
   const { SqliteStore } = await import('./sqliteStore.ts')
-  return new SqliteStore(env.DB_PATH ?? 'data/chaggdi.db')
+  return new SqliteStore(env.DB_PATH ?? 'data/chagdi.db')
 }
 
-let shared: Promise<ChaggdiService> | null = null
+let shared: Promise<ChagdiService> | null = null
 
 /** One service per warm serverless instance. */
-export function serviceFromEnv(): Promise<ChaggdiService> {
+export function serviceFromEnv(): Promise<ChagdiService> {
   shared ??= storeFromEnv().then((store) => createService({ store }))
   shared.catch(() => { shared = null })
   return shared

@@ -1,4 +1,5 @@
-import { Redis } from '@upstash/redis'
+import { Redis as UpstashRedis } from '@upstash/redis'
+import IORedis from 'ioredis'
 import type { Room } from '../shared/game/index.ts'
 import type { LoadedRoom, RoomStore } from './store.ts'
 
@@ -35,21 +36,47 @@ const keys = (code: string) => [`room:${code}`, `presence:${code}`]
 /** Presence outlives its last poll by an hour; a room nobody polls has nobody connected anyway. */
 const PRESENCE_TTL_MS = String(60 * 60 * 1000)
 
-export class RedisStore implements RoomStore {
-  constructor(private redis: Redis) {}
+/** Runs a Lua script; the same scripts work over either client. */
+export type Eval = (script: string, keys: string[], args: string[]) => Promise<unknown>
 
-  /** Reads the Upstash credentials Vercel's Marketplace integration sets (either naming scheme). */
+/** A normal Redis server over TCP: a `redis://` or TLS `rediss://` URL. */
+export function tcpEval(url: string): Eval {
+  // One connection per warm serverless instance, reused across requests.
+  const client = new IORedis(url, { maxRetriesPerRequest: 2, connectTimeout: 5000 })
+  client.on('error', (e) => console.error('redis:', e.message))
+  return (script, keys, args) => client.eval(script, keys.length, ...keys, ...args)
+}
+
+/** Upstash's HTTP API (REST URL + token). */
+export function upstashEval(url: string, token: string): Eval {
+  const client = new UpstashRedis({ url, token, automaticDeserialization: false })
+  return (script, keys, args) => client.eval(script, keys, args)
+}
+
+export class RedisStore implements RoomStore {
+  private redis: { eval: Eval }
+
+  constructor(evaluate: Eval) {
+    this.redis = { eval: evaluate }
+  }
+
+  /**
+   * Picks a connection from the environment:
+   * - `REDIS_URL` (redis:// or rediss://), e.g. Redis Cloud, Upstash's TCP endpoint or your own server
+   * - `UPSTASH_REDIS_REST_URL` + `_TOKEN`, or `KV_REST_API_URL` + `_TOKEN` (Upstash's HTTP API)
+   */
   static fromEnv(env: NodeJS.ProcessEnv = process.env): RedisStore | null {
+    if (env.REDIS_URL) return new RedisStore(tcpEval(env.REDIS_URL))
     const url = env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL
     const token = env.UPSTASH_REDIS_REST_TOKEN ?? env.KV_REST_API_TOKEN
     if (!url || !token) return null
-    return new RedisStore(new Redis({ url, token, automaticDeserialization: false }))
+    return new RedisStore(upstashEval(url, token))
   }
 
   async load(code: string, seen?: { token: string; now: number }): Promise<LoadedRoom | null> {
     const res = (await this.redis.eval(LOAD, keys(code), [seen?.token ?? '', String(seen?.now ?? 0), PRESENCE_TTL_MS])) as
       [string, string, string[]] | null
-    if (!res) return null
+    if (!res) return null // room missing
     const [version, data, flat] = res
     const presence: Record<string, number> = {}
     for (let i = 0; i < flat.length; i += 2) presence[flat[i]] = Number(flat[i + 1])

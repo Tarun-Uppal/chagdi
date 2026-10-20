@@ -1,10 +1,10 @@
-# Chaggdi
+# Chagdi
 
-An online multiplayer version of the card game **Chaggdi** for exactly six people: two teams of three, no bots.
+An online multiplayer version of the card game **Chagdi** for exactly six people: two teams of three, no bots.
 
 - **Client:** React 19 + Vite + TypeScript (`client/`)
 - **Server:** four small JSON endpoints (`/api/create`, `/api/join`, `/api/poll`, `/api/action`). They run as Vercel serverless functions (`api/`), or inside a plain Node server for local development and self-hosting (`server/index.ts`). The server holds the authoritative game state.
-- **Storage:** Upstash Redis on Vercel, or a local SQLite file (Node's built-in `node:sqlite`) when self-hosted. Rooms survive restarts and redeploys either way.
+- **Storage:** Redis on Vercel (any `REDIS_URL`, or Upstash's REST API), or a local SQLite file (Node's built-in `node:sqlite`) when self-hosted. Rooms survive restarts and redeploys either way.
 - **Live updates:** each client polls about once a second (every 3 seconds in a background tab).
 - **Game logic:** pure TypeScript with no React or network code (`shared/game/`). It is shared by the client and server and covered by Vitest tests.
 
@@ -31,30 +31,35 @@ Open http://localhost:5173. To play alone while testing, open six browser profil
 ## Deploying to Vercel
 
 1. Push the repo to GitHub and import it in Vercel. `vercel.json` already sets the build command (`npm run build`), the output directory (`dist/client`) and the functions in `api/`. No framework preset is needed.
-2. In the project, go to **Storage → Create Database → Upstash (Redis)** in the Marketplace, pick the free plan, and connect it to the project. This adds the `KV_REST_API_URL` and `KV_REST_API_TOKEN` environment variables. If you'd rather use your own Upstash database, set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` instead.
-3. Redeploy so the functions pick up the variables.
+2. Give it a Redis database, using **one** of these:
+   - **You have a `REDIS_URL`** (`redis://…` or `rediss://…`, from Redis Cloud, Upstash, Aiven, your own server, etc.): in the Vercel project open **Settings → Environment Variables**, add `REDIS_URL` with that value, and tick Production, Preview and Development. If you added Redis through Vercel's **Storage** tab, Vercel may already have created this variable for you; check the list.
+   - **Upstash REST credentials:** set `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`, or the `KV_REST_API_URL` + `KV_REST_API_TOKEN` that Vercel's Upstash integration adds.
 
-Without Redis configured, the API answers every request with "No database configured…" instead of failing silently.
+   If both are set, `REDIS_URL` wins.
+3. Redeploy (**Deployments → ⋯ → Redeploy**). Environment variables only reach deployments made after they were added.
 
-Command-line alternative: `npm i -g vercel`, then `vercel link`, add the Upstash integration in the dashboard, then `vercel --prod`.
+Without a database configured, the API answers every request with "No database configured…" instead of failing silently.
 
-**Free-tier budget.** Each player polls about once a second while the tab is visible. An hour of a six-player game is about 22,000 function calls and about 22,000 Redis commands, since every poll is a single Lua script call, plus one more per move. Vercel Hobby's monthly allowance covers dozens of game-hours. Upstash's free monthly command allowance covers fewer, so for regular play use Upstash's pay-as-you-go plan, which costs very little at this volume. To trade responsiveness for quota, raise `pollIntervalMs` in [shared/game/rules.ts](shared/game/rules.ts).
+Command-line alternative: `npm i -g vercel`, `vercel link`, `vercel env add REDIS_URL` (paste the URL when asked), then `vercel --prod`.
+
+**Free-tier budget.** Each player polls about once a second while the tab is visible. An hour of a six-player game is about 22,000 function calls and about 22,000 Redis commands, since every poll is a single Lua script call, plus one more per move. Vercel Hobby's monthly allowance covers dozens of game-hours. If your Redis plan meters commands (as Upstash's free tier does), check its monthly limit; a Redis plan billed by memory, like Redis Cloud's free 30 MB database, has no command limit to worry about. Each room takes only a few kilobytes. To trade responsiveness for quota, raise `pollIntervalMs` in [shared/game/rules.ts](shared/game/rules.ts).
 
 ## Self-hosting (Docker / VPS)
 
-The Node server serves the built client and the same `/api` routes on one port. It uses SQLite by default, or Redis if the Upstash variables are set.
+The Node server serves the built client and the same `/api` routes on one port. It uses SQLite by default, or Redis if `REDIS_URL` (or the Upstash REST variables) is set.
 
 ```bash
-docker build -t chaggdi .
-docker run -d --name chaggdi -p 3001:3001 -v chaggdi-data:/data chaggdi
+docker build -t chagdi .
+docker run -d --name chagdi -p 3001:3001 -v chagdi-data:/data chagdi
 ```
 
-Without Docker: `npm ci && npm run build && PORT=3001 DB_PATH=/var/lib/chaggdi/chaggdi.db npm start`. Put it behind any reverse proxy; no WebSocket setup is needed. With SQLite, run a single instance on a persistent disk. `GET /healthz` returns `{ ok: true }`.
+Without Docker: `npm ci && npm run build && PORT=3001 DB_PATH=/var/lib/chagdi/chagdi.db npm start`. Put it behind any reverse proxy; no WebSocket setup is needed. With SQLite, run a single instance on a persistent disk. `GET /healthz` returns `{ ok: true }`.
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `KV_REST_API_URL` / `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL` / `_TOKEN`) | (none) | Use Upstash Redis. Required on Vercel. |
-| `DB_PATH` | `./data/chaggdi.db` | SQLite file when Redis isn't configured |
+| `REDIS_URL` | (none) | Use Redis over TCP (`redis://` or TLS `rediss://`). Either this or the Upstash REST pair is required on Vercel. |
+| `UPSTASH_REDIS_REST_URL` / `_TOKEN` (or `KV_REST_API_URL` / `_TOKEN`) | (none) | Use Upstash's HTTP API instead |
+| `DB_PATH` | `./data/chagdi.db` | SQLite file when Redis isn't configured |
 | `PORT` | `3001` | Self-hosted server port |
 | `NODE_ENV` | (none) | `production` makes the self-hosted server serve `dist/client` |
 
@@ -69,7 +74,7 @@ api/                Vercel functions, one line each, calling server/api.ts
 server/
   service.ts        create / join / poll / action: load → reconcile → apply → compare-and-set
   api.ts            HTTP status mapping, store selection from env, the Vercel handler
-  redisStore.ts     Upstash Redis store (Lua scripts, one command per call)
+  redisStore.ts     Redis store over TCP (ioredis) or Upstash REST; Lua scripts, one command per call
   sqliteStore.ts    SQLite store for local and self-hosted use
   index.ts          self-hosted Express server
 shared/game/        pure rules: cards, hand state machine, rooms/lobby, per-player views
@@ -93,21 +98,18 @@ client/src/         React UI (useRoom.ts does the polling)
 
 ### Testing the Redis store locally
 
-The server tests also run against Redis when `TEST_UPSTASH_URL` and `TEST_UPSTASH_TOKEN` are set. Upstash's [serverless-redis-http](https://github.com/hiett/serverless-redis-http) proxy gives you a local REST endpoint:
+The server tests also run against Redis when `TEST_REDIS_URL` is set, and against Upstash's REST API when `TEST_UPSTASH_URL` and `TEST_UPSTASH_TOKEN` are set:
 
 ```bash
-podman pod create --name chaggdi-redis -p 8079:80
-podman run -d --pod chaggdi-redis redis:7-alpine
-podman run -d --pod chaggdi-redis -e SRH_MODE=env -e SRH_TOKEN=test_token \
-  -e SRH_CONNECTION_STRING=redis://localhost:6379 hiett/serverless-redis-http
-TEST_UPSTASH_URL=http://localhost:8079 TEST_UPSTASH_TOKEN=test_token npm test
+docker run -d --name chagdi-redis -p 6379:6379 redis:7-alpine
+TEST_REDIS_URL=redis://localhost:6379 npm test
 ```
 
-(`docker` works the same way as `podman`.)
+To also cover the REST path, run Upstash's [serverless-redis-http](https://github.com/hiett/serverless-redis-http) proxy in front of the same Redis and point `TEST_UPSTASH_URL` / `TEST_UPSTASH_TOKEN` at it.
 
 ---
 
-## Rules of Chaggdi
+## Rules of Chagdi
 
 ### Players and teams
 - Exactly 6 players in two fixed teams of 3. Teammates sit alternately: Team A in seats 1, 3, 5 and Team B in seats 2, 4, 6. Teams never change for the life of the room.

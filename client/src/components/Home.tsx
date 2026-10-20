@@ -49,7 +49,7 @@ export function Home({ notice, onEnter }: Props) {
         <div className="logo" aria-hidden>
           <span className="red">♥</span>♠<span className="red">♦</span>♣
         </div>
-        <h1>Chaggdi</h1>
+        <h1>Chagdi</h1>
         <p className="muted">Six players, two teams of three, one deck without the 2s.</p>
       </header>
 

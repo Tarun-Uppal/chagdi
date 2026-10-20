@@ -27,8 +27,8 @@ export const api = {
 
 // ---------------------------------------------------------------- localStorage
 
-const USERNAME_KEY = 'chaggdi:username'
-const SESSION_KEY = 'chaggdi:session'
+const USERNAME_KEY = 'chagdi:username'
+const SESSION_KEY = 'chagdi:session'
 
 function read(key: string): string | null {
   try {
