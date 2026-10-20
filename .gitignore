@@ -22,3 +22,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# SQLite room storage
+data
+
+# Vercel CLI
+.vercel
+.env*.local
