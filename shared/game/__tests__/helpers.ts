@@ -1,6 +1,6 @@
 import {
-  type Card, type GameState, type Rng, type Room, type TeamId, SUITS, addPlayer, advanceAuto, applyGameAction,
-  autoDelay, createRoom, getLegalMoves, joinTeam, startGame, validBidAmounts,
+  type Card, type GameState, type PlayerCount, type Rng, type Room, type TeamId, SUITS, addPlayer, advanceAuto,
+  applyGameAction, autoDelay, createRoom, getLegalMoves, joinTeam, startGame, validBidAmounts,
 } from '../index.ts'
 
 /** Deterministic PRNG so tests are repeatable. */
@@ -22,22 +22,24 @@ export function player(i: number) {
 }
 
 /** A lobby with `count` players and nobody on a team yet. p0 is the host. */
-export function lobby(count: number): Room {
-  let room = createRoom('ABCDE', player(0), 0)
+export function lobby(count: number, mode: PlayerCount = 6): Room {
+  let room = createRoom('ABCDE', player(0), 0, mode)
   for (let i = 1; i < count; i++) room = addPlayer(room, player(i))
   return room
 }
 
-/** Six players; even-indexed players on Team A, odd on Team B (in join order). */
-export function fullLobby(): Room {
-  let room = lobby(6)
-  for (let i = 0; i < 6; i++) room = joinTeam(room, `p${i}`, i % 2 === 0 ? 'A' : 'B')
+/** A full room; even-indexed players on Team A, odd on Team B (in join order). */
+export function fullLobby(mode: PlayerCount = 6): Room {
+  let room = lobby(mode, mode)
+  for (let i = 0; i < mode; i++) room = joinTeam(room, `p${i}`, i % 2 === 0 ? 'A' : 'B')
   return room
 }
 
-export function startedRoom(rng: Rng = seeded(7)): Room {
-  return startGame(fullLobby(), 'p0', rng)
+export function startedRoom(rng: Rng = seeded(7), mode: PlayerCount = 6): Room {
+  return startGame(fullLobby(mode), 'p0', rng)
 }
+
+export const seatsOf = (g: Pick<GameState, 'players'>) => Array.from({ length: g.players }, (_, s) => s)
 
 export function playerAtSeat(room: Room, seat: number): string {
   return room.players.find((p) => p.seat === seat)!.id
@@ -85,7 +87,7 @@ export function randomStep(room: Room, rng: Rng): Room {
     case 'fullCourtTrump':
       return applyGameAction(room, at(g.contract!.declarer), { type: 'chooseTrump', trump: pick([...SUITS, 'none'] as const, rng) }, rng)
     case 'fullCourtCall': {
-      const seat = [0, 1, 2, 3, 4, 5].find((s) => !g.fullCourtDeclines.includes(s))!
+      const seat = seatsOf(g).find((s) => !g.fullCourtDeclines.includes(s))!
       return applyGameAction(room, at(seat), { type: rng() < 0.03 ? 'fullCourt' : 'noFullCourt' }, rng)
     }
     case 'playing':
@@ -93,8 +95,8 @@ export function randomStep(room: Room, rng: Rng): Room {
       const seat = g.currentTurn!
       return applyGameAction(room, at(seat), { type: 'play', card: pick(getLegalMoves(g, seat), rng) }, rng)
     }
-    case 'handOver': {
-      const seat = [0, 1, 2, 3, 4, 5].find((s) => !g.ready.includes(s))!
+    case 'roundOver': {
+      const seat = seatsOf(g).find((s) => !g.ready.includes(s))!
       return applyGameAction(room, at(seat), { type: 'ready' }, rng)
     }
     default:
@@ -102,15 +104,15 @@ export function randomStep(room: Room, rng: Rng): Room {
   }
 }
 
-/** Plays random legal moves until the given number of hands have been recorded. */
-export function playHands(room: Room, hands: number, rng: Rng, onStep?: (before: Room, after: Room) => void): Room {
-  const target = room.history.length + hands
+/** Plays random legal moves until the given number of rounds have been recorded. */
+export function playRounds(room: Room, rounds: number, rng: Rng, onStep?: (before: Room, after: Room) => void): Room {
+  const target = room.history.length + rounds
   let guard = 0
   while (room.history.length < target) {
     const next = randomStep(room, rng)
     onStep?.(room, next)
     room = next
-    if (++guard > hands * 500) throw new Error('playHands: no progress')
+    if (++guard > rounds * 500) throw new Error('playRounds: no progress')
   }
   return room
 }

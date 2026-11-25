@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   type Card, type GameState, type Room, applyGameAction, callHalfCourt, chooseTrump, dealInitial,
-  getLegalMoves, pass, placeBid, playCard, startHand,
+  getLegalMoves, pass, placeBid, playCard, startRound,
 } from '../index.ts'
 import { seeded, setHands, startedRoom } from './helpers.ts'
 
@@ -21,7 +21,7 @@ TEAM_B_STEALS[0][0] = '3S'
 TEAM_B_STEALS[1][0] = 'AS'
 
 function biddingWith(hands: Card[][]): GameState {
-  return setHands(dealInitial(startHand(1, 5, seeded(3))), hands)
+  return setHands(dealInitial(startRound(1, 5, seeded(3))), hands)
 }
 
 /** Plays one trick; bySeat gives the card each seat plays. */
@@ -76,7 +76,7 @@ describe('half court', () => {
       room = applyGameAction(room, `p${seat}`, { type: 'play', card })
     }
     const g = room.game!
-    expect(g.phase).toBe('handOver')
+    expect(g.phase).toBe('roundOver')
     expect(g.result).toMatchObject({ contractType: 'halfCourt', declarer: 0, team: 'A', made: true, points: 10 })
     expect(g.tricksWon).toEqual({ A: 4, B: 0 })
     expect(room.scores).toEqual({ A: 10, B: 0 })
@@ -89,7 +89,7 @@ describe('half court', () => {
       room = applyGameAction(room, `p${seat}`, { type: 'play', card })
     }
     const g = room.game!
-    expect(g.phase).toBe('handOver')
+    expect(g.phase).toBe('roundOver')
     expect(g.tricks).toHaveLength(1)
     expect(g.result).toMatchObject({ contractType: 'halfCourt', team: 'A', made: false, points: -20 })
     expect(room.scores).toEqual({ A: -20, B: 0 })
@@ -103,7 +103,7 @@ describe('half court', () => {
     let s = chooseTrump(callHalfCourt(biddingWith(hands), 0), 0, 'H')
     s = playTrick(s, { 0: 'AS', 1: '3S', 2: '4S', 3: '8H', 4: '6S', 5: '7S' })
     expect(s.tricks[0].winner).toBe(3)
-    expect(s.phase).toBe('handOver')
+    expect(s.phase).toBe('roundOver')
     expect(s.result!.made).toBe(false)
   })
 })

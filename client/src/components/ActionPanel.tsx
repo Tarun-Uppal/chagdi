@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { type RoomView, SUITS, SUIT_SYMBOLS, type Trump, trumpName } from '../../../shared/game/index.ts'
+import { RULES, type RoomView, SUITS, SUIT_SYMBOLS, type Trump, trumpName } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
 import type { Names } from '../names.ts'
 
@@ -12,6 +12,7 @@ interface Props {
 /** The controls for whatever the viewer has to do right now. */
 export function ActionPanel({ view, names, act }: Props) {
   const g = view.game!
+  const m = view.rules
   const me = g.mySeat
   const paused = g.phase === 'paused'
   const phase = g.activePhase
@@ -33,8 +34,8 @@ export function ActionPanel({ view, names, act }: Props) {
         <h4>{g.forcedDealerTurn ? 'Everyone passed: you must bid' : `Your bid${g.highestBid ? ` (highest so far: ${g.highestBid})` : ''}`}</h4>
         <div className="btn-row">
           {g.forcedDealerTurn ? (
-            <button type="button" className="btn primary" disabled={disabled} onClick={() => send({ type: 'bid', amount: 5 })}>
-              Bid 5 (compulsory)
+            <button type="button" className="btn primary" disabled={disabled} onClick={() => send({ type: 'bid', amount: m.forcedBid })}>
+              Bid {m.forcedBid} (compulsory)
             </button>
           ) : (
             g.validBids.map((n) => (
@@ -57,7 +58,7 @@ export function ActionPanel({ view, names, act }: Props) {
   if (phase === 'dealerTrumpMode' && iDeclare) {
     return (
       <section className="action-panel">
-        <h4>You bid 5 (compulsory). How should trump be set?</h4>
+        <h4>You bid {m.forcedBid} (compulsory). How should trump be set?</h4>
         {dealerPicking ? (
           <TrumpPicker options={SUITS} disabled={disabled} onConfirm={(t) => send({ type: 'chooseTrump', trump: t })}
             onCancel={() => setDealerPicking(false)} />
@@ -67,7 +68,7 @@ export function ActionPanel({ view, names, act }: Props) {
             <button type="button" className="btn accent" disabled={disabled} onClick={() => send({ type: 'blindTrump' })}>Blind trump</button>
           </div>
         )}
-        <p className="muted small">Blind trump: after the second deal, one of your 4 new cards is picked at random and shown to everyone. Its suit is trump.</p>
+        <p className="muted small">Blind trump: after the second deal, one of your {m.cardsPerDeal} new cards is picked at random and shown to everyone. Its suit is trump.</p>
       </section>
     )
   }
@@ -85,7 +86,7 @@ export function ActionPanel({ view, names, act }: Props) {
     const half = phase === 'halfCourtTrump'
     return (
       <section className="action-panel">
-        <h4>{half ? 'Half court: your team must win all 4 tricks.' : 'Full court: your team must win all 8 tricks.'} Choose trump.</h4>
+        <h4>{half ? `Half court: your team must win all ${m.halfCourtTricks} tricks.` : `Full court: your team must win all ${m.fullCourtTricks} tricks.`} Choose trump.</h4>
         <TrumpPicker
           options={[...SUITS, 'none']}
           initial={half ? undefined : g.trump ?? undefined}
@@ -101,7 +102,9 @@ export function ActionPanel({ view, names, act }: Props) {
     const declined = g.fullCourtDeclines.includes(me)
     return (
       <section className="action-panel full-court">
-        <h4>Full court? Win all 8 tricks for +20 (or lose 40). First to call gets it.</h4>
+        <h4>
+          Full court? Win all {m.fullCourtTricks} tricks for +{RULES.scores.fullCourt.made} (or lose {-RULES.scores.fullCourt.failed}). First to call gets it.
+        </h4>
         <div className="btn-row">
           <button type="button" className="btn accent big" disabled={disabled || declined} onClick={() => send({ type: 'fullCourt' })}>
             Full court
@@ -111,7 +114,7 @@ export function ActionPanel({ view, names, act }: Props) {
           </button>
         </div>
         <ul className="answers">
-          {Array.from({ length: 6 }, (_, seat) => {
+          {Array.from({ length: view.playerCount }, (_, seat) => {
             const done = g.fullCourtDeclines.includes(seat)
             return (
               <li key={seat} className={done ? 'done' : 'pending'}>

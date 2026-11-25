@@ -1,18 +1,80 @@
 // Every tunable rule value lives here.
 
+/** A room is played by 6 (3 vs 3) or 4 (2 vs 2). */
+export type PlayerCount = 4 | 6
+export const PLAYER_COUNTS: readonly PlayerCount[] = [6, 4]
+
+/** The values that differ between 6- and 4-player games. Everything else is shared. */
+export interface ModeRules {
+  players: PlayerCount
+  teamSize: number
+  /** Cards each player is dealt in each of the two deals (the first deal comes before bidding). */
+  cardsPerDeal: number
+  cardsPerPlayer: number
+  tricksPerRound: number
+  minBid: number
+  maxBid: number
+  /** What the dealer must bid when everyone before them passed. */
+  forcedBid: number
+  /** Half court: the declarer's team must win all of these, using the first deal only. */
+  halfCourtTricks: number
+  /** Full court: the declarer's team must win all of these. */
+  fullCourtTricks: number
+}
+
+export const MODES: Record<PlayerCount, ModeRules> = {
+  6: {
+    players: 6,
+    teamSize: 3,
+    cardsPerDeal: 4,
+    cardsPerPlayer: 8,
+    tricksPerRound: 8,
+    minBid: 5,
+    maxBid: 8,
+    forcedBid: 5,
+    halfCourtTricks: 4,
+    fullCourtTricks: 8,
+  },
+  4: {
+    players: 4,
+    teamSize: 2,
+    cardsPerDeal: 6,
+    cardsPerPlayer: 12,
+    tricksPerRound: 12,
+    minBid: 7,
+    maxBid: 12,
+    forcedBid: 7,
+    halfCourtTricks: 6,
+    fullCourtTricks: 12,
+  },
+}
+
+export function isPlayerCount(value: unknown): value is PlayerCount {
+  return value === 4 || value === 6
+}
+
+export function modeRules(players: PlayerCount): ModeRules {
+  return MODES[players]
+}
+
+export function modeLabel(players: PlayerCount): string {
+  const team = MODES[players].teamSize
+  return `${players} players (${team} vs ${team})`
+}
+
 export const RULES = {
-  players: 6,
-  teamSize: 3,
-  cardsPerDeal: 4,
-  minBid: 5,
-  maxBid: 8,
-  tricksPerHand: 8,
-  halfCourtTricks: 4,
+  defaultPlayers: 6 as PlayerCount,
   scores: {
     bid: { made: 5, failed: -10 },
     halfCourt: { made: 10, failed: -20 },
     fullCourt: { made: 20, failed: -40 },
   },
+  /** How long a player has for each decision before the server makes a random legal move. */
+  turnTimeoutSeconds: 30,
+  /** When a player has exactly one legal card, the server plays it after this pause. */
+  autoplayDelayMs: 1000,
+  /** After a disconnect pause, the player whose turn it is gets at least this long. */
+  resumeGraceMs: 5000,
   username: { min: 2, max: 16 },
   teamNameMax: 20,
   defaultTeamNames: { A: 'Team A', B: 'Team B' },

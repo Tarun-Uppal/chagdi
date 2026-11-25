@@ -1,5 +1,7 @@
 import { type FormEvent, useRef, useState } from 'react'
-import { RULES, cleanUsername, usernameError } from '../../../shared/game/index.ts'
+import {
+  MODES, PLAYER_COUNTS, type PlayerCount, RULES, cleanUsername, modeLabel, usernameError,
+} from '../../../shared/game/index.ts'
 import type { Outcome, Session } from '../../../shared/protocol.ts'
 import { api, storage } from '../api.ts'
 
@@ -13,6 +15,7 @@ export function Home({ notice, onEnter }: Props) {
   const [code, setCode] = useState(() => new URLSearchParams(window.location.search).get('room')?.toUpperCase() ?? '')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [playerCount, setPlayerCount] = useState<PlayerCount>(RULES.defaultPlayers)
   const nameRef = useRef<HTMLInputElement>(null)
   const fromLink = Boolean(new URLSearchParams(window.location.search).get('room'))
 
@@ -33,7 +36,7 @@ export function Home({ notice, onEnter }: Props) {
     setBusy(true)
     setError(null)
     storage.setUsername(name)
-    const res = kind === 'create' ? await api.create(name) : await api.join(code.trim().toUpperCase(), name)
+    const res = kind === 'create' ? await api.create(name, playerCount) : await api.join(code.trim().toUpperCase(), name)
     setBusy(false)
     if (res.ok) return onEnter(res.session, res.outcome)
     setError(res.error)
@@ -50,7 +53,7 @@ export function Home({ notice, onEnter }: Props) {
           <span className="red">♥</span>♠<span className="red">♦</span>♣
         </div>
         <h1>Chagdi</h1>
-        <p className="muted">Six players, two teams of three, one deck without the 2s.</p>
+        <p className="muted">Two teams of three (or two), one deck without the 2s.</p>
       </header>
 
       <form className="panel home-form" onSubmit={(e) => go(fromLink || code ? 'join' : 'create', e)}>
@@ -69,6 +72,15 @@ export function Home({ notice, onEnter }: Props) {
         </label>
 
         <div className="home-actions">
+          <fieldset className="mode-picker">
+            <legend>New room for</legend>
+            {PLAYER_COUNTS.map((n) => (
+              <label key={n} className={`mode-option ${playerCount === n ? 'selected' : ''}`}>
+                <input type="radio" name="mode" value={n} checked={playerCount === n} onChange={() => setPlayerCount(n)} />
+                {modeLabel(n)}
+              </label>
+            ))}
+          </fieldset>
           <button type="button" className="btn primary" disabled={busy} onClick={() => go('create')}>
             Create room
           </button>
@@ -94,10 +106,23 @@ export function Home({ notice, onEnter }: Props) {
       <details className="panel rules-summary">
         <summary>How to play</summary>
         <ul>
-          <li>Teams of 3 sit alternately. All points belong to the team.</li>
-          <li>4 cards each, then one round of bidding: 5-8 tricks, Half court, or pass. If everyone passes, the dealer must bid 5 (or Half court).</li>
-          <li>The winning bidder picks trump, the other 4 cards are dealt, and anyone may then call Full court.</li>
-          <li>Number bid: +5 / -10. Half court (win all 4 with the first 4 cards): +10 / -20. Full court (win all 8): +20 / -40.</li>
+          <li>Teammates sit alternately. All points belong to the team. Each deal is one round.</li>
+          {PLAYER_COUNTS.map((n) => {
+            const m = MODES[n]
+            return (
+              <li key={n}>
+                <strong>{modeLabel(n)}:</strong> {m.cardsPerDeal} cards each, then one pass of bidding: {m.minBid}-{m.maxBid} tricks,
+                Half court, or pass. If everyone passes, the dealer must bid {m.forcedBid} (or Half court). The winning bidder
+                picks trump, {m.cardsPerDeal} more cards are dealt, and anyone may then call Full court
+                (win all {m.fullCourtTricks}). Half court means winning all {m.halfCourtTricks} with the first deal.
+              </li>
+            )
+          })}
+          <li>
+            Number bid: +{RULES.scores.bid.made} / {RULES.scores.bid.failed}. Half court: +{RULES.scores.halfCourt.made} / {RULES.scores.halfCourt.failed}.
+            Full court: +{RULES.scores.fullCourt.made} / {RULES.scores.fullCourt.failed}.
+          </li>
+          <li>You have {RULES.turnTimeoutSeconds} seconds per move; when time runs out, a random legal move is made for you.</li>
         </ul>
       </details>
     </main>

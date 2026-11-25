@@ -1,6 +1,6 @@
 # Chagdi
 
-An online multiplayer version of the card game **Chagdi** for exactly six people: two teams of three, no bots.
+An online multiplayer version of the card game **Chagdi** for six players (two teams of three) or four players (two teams of two). No bots.
 
 - **Client:** React 19 + Vite + TypeScript (`client/`)
 - **Server:** four small JSON endpoints (`/api/create`, `/api/join`, `/api/poll`, `/api/action`). They run as Vercel serverless functions (`api/`), or inside a plain Node server for local development and self-hosting (`server/index.ts`). The server holds the authoritative game state.
@@ -17,7 +17,7 @@ npm install
 npm run dev        # API server on :3001 (SQLite in ./data) and Vite on :5173
 ```
 
-Open http://localhost:5173. To play alone while testing, open six browser profiles or private windows. Each one needs its own localStorage, because that is where the player token lives.
+Open http://localhost:5173. To play alone while testing, open four or six browser profiles or private windows. Each one needs its own localStorage, because that is where the player token lives.
 
 | Script              | What it does                                                         |
 |---------------------|----------------------------------------------------------------------|
@@ -42,7 +42,7 @@ Without a database configured, the API answers every request with "No database c
 
 Command-line alternative: `npm i -g vercel`, `vercel link`, `vercel env add REDIS_URL` (paste the URL when asked), then `vercel --prod`.
 
-**Free-tier budget.** Each player polls about once a second while the tab is visible. An hour of a six-player game is about 22,000 function calls and about 22,000 Redis commands, since every poll is a single Lua script call, plus one more per move. Vercel Hobby's monthly allowance covers dozens of game-hours. If your Redis plan meters commands (as Upstash's free tier does), check its monthly limit; a Redis plan billed by memory, like Redis Cloud's free 30 MB database, has no command limit to worry about. Each room takes only a few kilobytes. To trade responsiveness for quota, raise `pollIntervalMs` in [shared/game/rules.ts](shared/game/rules.ts).
+**Free-tier budget.** Each player polls about once a second while the tab is visible. An hour of a six-player game (two-thirds of that with four players) is about 22,000 function calls and about 22,000 Redis commands, since every poll is a single Lua script call, plus one more per move. Vercel Hobby's monthly allowance covers dozens of game-hours. If your Redis plan meters commands (as Upstash's free tier does), check its monthly limit; a Redis plan billed by memory, like Redis Cloud's free 30 MB database, has no command limit to worry about. Each room takes only a few kilobytes. To trade responsiveness for quota, raise `pollIntervalMs` in [shared/game/rules.ts](shared/game/rules.ts).
 
 ## Self-hosting (Docker / VPS)
 
@@ -65,7 +65,7 @@ Without Docker: `npm ci && npm run build && PORT=3001 DB_PATH=/var/lib/chagdi/ch
 
 On Windows, `npm start` won't work as written because it sets `NODE_ENV` inline. Use WSL or Docker.
 
-Game constants live in one place, [shared/game/rules.ts](shared/game/rules.ts). They include the scores, the min/max bid, the 48-hour room lifetime, the poll interval and presence timeout, and the deal animation pauses.
+Game constants live in one place, [shared/game/rules.ts](shared/game/rules.ts). `MODES` holds the values that differ between the 6- and 4-player games (deal sizes, tricks per round, min/max/forced bid, half and full court tricks), and every rule function reads from it. `RULES` holds everything shared: the scores, the turn timeout (`turnTimeoutSeconds`, default 30), the autoplay delay, the 48-hour room lifetime, the poll interval and presence timeout, and the deal animation pauses.
 
 ## How it works
 
@@ -77,13 +77,15 @@ server/
   redisStore.ts     Redis store over TCP (ioredis) or Upstash REST; Lua scripts, one command per call
   sqliteStore.ts    SQLite store for local and self-hosted use
   index.ts          self-hosted Express server
-shared/game/        pure rules: cards, hand state machine, rooms/lobby, per-player views
-  rules.ts          every tunable number
-  game.ts           createDeck … dealInitial, placeBid, callHalfCourt, pass, chooseTrump,
+shared/game/        pure rules: cards, round state machine, rooms/lobby, per-player views
+  rules.ts          every tunable number; MODES has the per-player-count values
+  game.ts           startRound, dealInitial, placeBid, callHalfCourt, pass, chooseTrump,
                     chooseBlindTrump, dealRest, revealBlindTrump, callFullCourt,
-                    declineFullCourt, getLegalMoves, playCard, resolveTrick, scoreHand
-  room.ts           lobby/teams, assignSeats, startGame, applyGameAction, runDueSteps
+                    declineFullCourt, getLegalMoves, playCard, resolveTrick, scoreRound
+  room.ts           lobby/teams, assignSeats, startGame, endGame, applyGameAction,
+                    the turn timer (timeoutMove), runDueSteps
   view.ts           buildRoomView: what one player is allowed to see
+  migrate.ts        upgrades rooms stored by older versions
 shared/protocol.ts  API request/response types
 client/src/         React UI (useRoom.ts does the polling)
 ```
@@ -92,8 +94,11 @@ client/src/         React UI (useRoom.ts does the polling)
 - **Hidden information.** `buildRoomView` sends a player only their own hand and the card counts of the others. The only other card it ever reveals is the blind-trump card, once revealed. Tests check this.
 - **Simultaneous requests.** Serverless instances share no memory, so every change is a compare-and-set on the room's version number: in Redis, inside a Lua script; in SQLite, an `UPDATE … WHERE version = ?`. If two players call Full court at the same moment, one save wins. The other request reloads, finds full court already called, and the rules reject it. A test fires four calls at once against both stores and checks that exactly one is accepted.
 - **Presence and pausing.** Every poll records "seen at" for that player. A player who hasn't polled for 20 seconds shows as "(disconnected)" and the game pauses. Their next poll, after a refresh or a fresh visit with the token saved in localStorage, puts them back in the same seat and resumes the game.
-- **No timers.** Serverless functions can't run background timers, so the server records when the next automatic step is due (each deal, the blind-trump pick). The first request after that moment performs the step. Clients poll every second, so the steps happen on time.
-- **Expiry.** Rooms close 48 hours after creation. The next request after that shows everyone the final team scores. Room keys expire in Redis 10 minutes after closing (or 48 h 10 min after creation if nobody returns), so no cleanup job is needed. The self-hosted SQLite server purges expired rooms every 15 minutes. The host's "End room" closes the room immediately and shows final scores to all six. Every client counts down the time left and shows a warning during the last hour.
+- **No timers.** Serverless functions can't run background timers, so the server records when the next automatic step is due: each deal, the blind-trump pick, the current turn's timeout, or an autoplay. The first request after that moment performs the step. Clients poll every second, so the steps happen on time (within about a second). Clients only display the countdown; the server decides when time is up.
+- **Turn timer.** The room stores a timer keyed to the decision the table is waiting on (whose turn, which trick, which bid). Any move changes the key, which restarts the clock. While the game is paused for a disconnect, the timer stores the time left instead of a deadline. On resume the player gets that time back, and always at least 5 seconds.
+- **Stored data.** Each room records a `schema` number. When a room saved by an older version is loaded, [migrate.ts](shared/game/migrate.ts) upgrades it and the next save stores the new shape. Schema 2 renamed hands to rounds and added the player count, the turn timer and the last game's score.
+- **Expiry.** Rooms close 48 hours after creation. The next request after that shows everyone the final team scores. Room keys expire in Redis 10 minutes after closing (or 48 h 10 min after creation if nobody returns), so no cleanup job is needed. The self-hosted SQLite server purges expired rooms every 15 minutes. Every client counts down the time left and shows a warning during the last hour. The 48-hour expiry is the only way a room is deleted.
+- **End game.** The host's **End game** button shows everyone the final team scores and then returns all players to the lobby of the same room. Nobody is disconnected. Names and teams are kept (players can still switch), scores and round history reset, and the lobby shows the previous result ("Last game: Team A 25 - Team B 10") until the next game is ended.
 - **Randomness.** The server shuffles the deck, picks the first dealer and makes the blind trump pick with `crypto.randomInt`.
 
 ### Testing the Redis store locally
@@ -111,55 +116,89 @@ To also cover the REST path, run Upstash's [serverless-redis-http](https://githu
 
 ## Rules of Chagdi
 
+A **round** is one full deal: deal, bid, play all the tricks, score. A **trick** is one card from each player.
+
 ### Players and teams
-- Exactly 6 players in two fixed teams of 3. Teammates sit alternately: Team A in seats 1, 3, 5 and Team B in seats 2, 4, 6. Teams never change for the life of the room.
-- All points belong to the team. Team scores carry over from hand to hand and can go negative.
-- The first dealer is chosen at random. The deal then rotates clockwise each hand.
-- The game has no end. Hands continue until the host ends the room or it expires after 48 hours.
+- The host picks the mode when creating the room: **6 players (3 vs 3)** or **4 players (2 vs 2)**. The game starts only when the room is full and both teams are even.
+- Teammates sit alternately. With 6 players, Team A sits in seats 1, 3, 5 and Team B in 2, 4, 6. With 4 players, Team A sits in seats 1, 3 and Team B in 2, 4. Teams are fixed for the whole game.
+- All points belong to the team. Team scores carry over from round to round and can go negative.
+- The first dealer is chosen at random. The deal then rotates clockwise each round.
+- A game has no set end. Rounds continue until the host ends the game, which returns everyone to the lobby, or the room expires after 48 hours.
 
 ### Deck
-- A standard 52-card deck with the four 2s removed, leaving 48 cards.
+- A standard 52-card deck with the four 2s removed, leaving 48 cards, in both modes.
 - Card rank, high to low: **A K Q J 10 9 8 7 6 5 4 3**.
 
+### What changes with 4 players
+
+Every rule below works the same in both modes. Only these numbers change:
+
+| Setting                 | 6 players       | 4 players       |
+|-------------------------|-----------------|-----------------|
+| Cards per player        | 8               | 12              |
+| First deal (before bid) | 4               | 6               |
+| Second deal             | 4               | 6               |
+| Tricks per round        | 8               | 12              |
+| Minimum bid             | 5               | 7               |
+| Maximum bid             | 8               | 12              |
+| Forced dealer bid       | 5               | 7               |
+| Half court: win all     | 4 tricks        | 6 tricks        |
+| Full court: win all     | 8 tricks        | 12 tricks       |
+| Blind trump picked from | dealer's next 4 | dealer's next 6 |
+
+Below, numbers are written as *6-player / 4-player*.
+
 ### 1. First deal
-Each player gets 4 cards.
+Each player gets 4 / 6 cards.
 
 ### 2. Bidding
 Bidding starts with the player on the dealer's left and goes clockwise once around the table, ending with the dealer. On your turn you may:
-- **bid** the number of tricks (out of 8) your team will win: at least **5**, at most **8**, and higher than the current highest bid;
+- **bid** the number of tricks (out of 8 / 12) your team will win: at least **5 / 7**, at most **8 / 12**, and higher than the current highest bid;
 - call **Half court**, which outranks any number bid and ends the bidding immediately; or
 - **pass**.
 
 If a number bid wins, the highest bidder chooses trump (one of the 4 suits) and play continues with the second deal.
 
-**Forced dealer bid.** If all five players before the dealer pass, the dealer cannot pass. They must bid 5 or call Half court. After a forced bid of 5, the dealer chooses one of two ways to set trump:
+**Forced dealer bid.** If every player before the dealer passes, the dealer cannot pass. They must bid the minimum (5 / 7) or call Half court. After a forced bid, the dealer chooses one of two ways to set trump:
 - **Choose trump:** pick any suit now, as normal.
-- **Blind trump:** pick nothing now. After the second deal, one of the dealer's 4 newly dealt cards is chosen at random and shown face-up to the whole table, and its suit becomes trump. The card stays in the dealer's hand and is played normally. Blind trump exists only for the forced dealer bid of 5.
+- **Blind trump:** pick nothing now. After the second deal, one of the dealer's 4 / 6 newly dealt cards is chosen at random and shown face-up to the whole table, and its suit becomes trump. The card stays in the dealer's hand and is played normally. Blind trump exists only for the forced dealer bid.
 
 ### Half court
 - The declarer chooses a trump suit or **no trump**.
-- The declarer's team must win **all 4 tricks** using only the 4 cards each player already holds. There is no second deal.
+- The declarer's team must win **all 4 / 6 tricks** using only the cards each player already holds. There is no second deal.
 - The declarer leads the first trick, and the winner of each trick leads the next.
-- If the opposing team wins any trick, the half court fails immediately and the hand ends.
+- If the opposing team wins any trick, the half court fails immediately and the round ends.
 - Scoring: **+10** to the declarer's team if made, **-20** if failed.
 
 ### 3. Second deal (number bids only)
-Each player gets their remaining 4 cards, for 8 each. With blind trump, the random trump card is revealed now.
+Each player gets their remaining 4 / 6 cards, for 8 / 12 each. With blind trump, the random trump card is revealed now.
 
 ### 4. Full court call
-After the second deal and before any card is played, all six players see **Full court** and **No full court** at the same time.
+After the second deal and before any card is played, every player sees **Full court** and **No full court** at the same time.
 - The first player to press Full court gets it, and everyone else's buttons close.
-- Play starts once someone calls Full court or all six have pressed No full court.
-- The full court declarer may keep the current trump, change to another suit, or choose no trump. Their team must win **all 8 tricks**, and the declarer leads the first trick.
+- Play starts once someone calls Full court or every player has pressed No full court.
+- The full court declarer may keep the current trump, change to another suit, or choose no trump. Their team must win **all 8 / 12 tricks**, and the declarer leads the first trick.
 - Full court replaces the number bid, so the original bid is not scored.
 - If the opposing team wins any trick, the full court fails immediately.
 - Scoring: **+20** if made, **-40** if failed.
 
 ### 5. Trick play
-- In a normal hand, the player on the dealer's left leads the first trick.
+- In a number-bid round, the player on the dealer's left leads the first trick.
 - You must follow the suit led if you can. If you can't, you may play any card, trump or not.
-- The highest trump played wins the trick. If no trump was played, or the hand has no trump, the highest card of the suit led wins.
+- The highest trump played wins the trick. If no trump was played, or the round has no trump, the highest card of the suit led wins.
 - The winner of a trick leads the next.
+
+**Early end.** In a number-bid round, the round ends as soon as the non-bidding team has won enough tricks that the bid can no longer be made: when the non-bidding team's tricks reach *tricks per round + 1 - bid* (6 players: 9 - bid; 4 players: 13 - bid). The bid is scored as failed, and the round summary gives the reason, for example "Team B won 4 tricks - Team A's bid of 5 can no longer be made".
+
+### Turn timer
+- Each decision has a **30-second** limit (`turnTimeoutSeconds` in `rules.ts`). Everyone sees the countdown on the active player's seat and in the turn banner.
+- When time runs out, the server makes a random legal move for that player and tells the table, for example "Time's up - a random card was played for Tarun":
+  - **Card play:** a random legal card.
+  - **Bidding:** Pass. On the forced dealer bid: the minimum bid with blind trump.
+  - **Trump choice** (bidder, half court or full court declarer): a random suit.
+  - **Full court call:** "No full court" for everyone who hasn't answered. The whole table shares one clock for this call.
+- The timer pauses while the game is paused for a disconnected player.
+- **Autoplay:** if you have exactly one legal card, it is played for you after about a second, marked "Auto-played (only legal card)". This includes the last card of each round.
 
 ### Scoring
 
@@ -169,6 +208,8 @@ After the second deal and before any card is played, all six players see **Full 
 | Half court | +10  | -20    |
 | Full court | +20  | -40    |
 
+Scoring is the same with 4 and 6 players.
+
 - A number bid is made when the bidding team wins at least as many tricks as it bid.
-- The forced dealer bid of 5 scores like any number bid, with either chosen or blind trump.
-- Only the team holding the contract scores. The other team's score never changes on that hand.
+- The forced dealer bid scores like any number bid, with either chosen or blind trump.
+- Only the team holding the contract scores. The other team's score never changes in that round.

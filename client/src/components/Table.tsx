@@ -3,11 +3,13 @@ import {
   type Card, type GameEvent, type RoomView, type TeamId, cardName, sortHand, suitOf, teamOfSeat, trumpName,
 } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
-import { activeSeat, bidCallText, contractLine, turnBanner } from '../game.ts'
+import { activeSeat, bidCallText, contractLine, secondsLeft, turnBanner } from '../game.ts'
 import { type Names, makeNames } from '../names.ts'
+import { useNow } from '../useRoom.ts'
 import { ActionPanel } from './ActionPanel.tsx'
-import { HandSummary } from './HandSummary.tsx'
+import { InfoPanel } from './InfoPanel.tsx'
 import { CardBack, PlayingCard } from './PlayingCard.tsx'
+import { RoundSummary } from './RoundSummary.tsx'
 import { Sidebar } from './Sidebar.tsx'
 
 interface Props {
@@ -18,21 +20,51 @@ interface Props {
 
 interface Banner { key: number; text: string; tone: 'big' | 'info' | 'trick' }
 
-// Seat positions around the oval, relative to the viewer (0 = you, then clockwise).
-const SEAT_POS: [number, number][] = [[50, 100], [6, 76], [6, 24], [50, 0], [94, 24], [94, 76]]
-const TRICK_POS: [number, number][] = [[50, 70], [30, 60], [30, 36], [50, 28], [70, 36], [70, 60]]
+interface Layout {
+  /** Seat positions around the oval, relative to the viewer (0 = you, then clockwise). */
+  seats: [number, number][]
+  trick: [number, number][]
+  /** Relative seats across the table, which show their name above their cards. */
+  top: number[]
+}
+
+const LAYOUTS: Record<number, Layout> = {
+  6: {
+    seats: [[50, 100], [6, 76], [6, 24], [50, 0], [94, 24], [94, 76]],
+    trick: [[50, 70], [30, 60], [30, 36], [50, 28], [70, 36], [70, 60]],
+    top: [2, 3, 4],
+  },
+  4: {
+    seats: [[50, 100], [6, 50], [50, 0], [94, 50]],
+    trick: [[50, 70], [30, 48], [50, 28], [70, 48]],
+    top: [2],
+  },
+}
+
+const TIMEOUT_TEXT: Record<Extract<GameEvent, { type: 'timeout' }>['move'], string> = {
+  play: 'a random card was played for',
+  pass: 'Pass was called for',
+  forcedBid: 'the compulsory bid with blind trump was made for',
+  trump: 'a random trump suit was chosen for',
+  noFullCourt: '"No full court" was answered for',
+}
 
 export function Table({ view, act, clockOffset }: Props) {
   const g = view.game!
+  const m = view.rules
+  const layout = LAYOUTS[view.playerCount]
   const names = useMemo(() => makeNames(view), [view])
   const me = g.mySeat
-  const rel = (seat: number) => (seat - me + 6) % 6
+  const rel = (seat: number) => (seat - me + view.playerCount) % view.playerCount
   const active = activeSeat(g)
   const paused = g.phase === 'paused'
   const disconnected = view.players.filter((p) => !p.connected)
-  const banner = turnBanner(g, names)
+  const banner = turnBanner(g, names, m)
+  const now = useNow(clockOffset, 250)
+  const secs = secondsLeft(g, now)
+  const timedSeats = new Set(secs === null ? [] : g.timer!.seats)
 
-  const { callBanner, reveal, showLastTrick } = useEventEffects(g.handNo, g.events, names, view)
+  const { callBanner, reveal, showLastTrick, autoNotice } = useEventEffects(g.roundNo, g.events, names, view)
 
   const legal = new Set(g.legalMoves)
   const myTurnToPlay = legal.size > 0
@@ -62,11 +94,17 @@ export function Table({ view, act, clockOffset }: Props) {
             </>
           ) : (
             <>
-              <div className="turn-title">{banner.title}</div>
+              <div className="turn-title">
+                {banner.title}
+                {secs !== null && <span className={`countdown ${secs <= 10 ? 'low' : ''}`} aria-label={`${secs} seconds left`}>{secs}s</span>}
+              </div>
               <div className="turn-sub">{banner.subtitle}</div>
             </>
           )}
+          {autoNotice && <div key={autoNotice.key} className="auto-notice" role="status">{autoNotice.text}</div>}
         </header>
+
+        <InfoPanel view={view} names={names} />
 
         <div className="table-wrap">
           <div className={`table-oval ${paused ? 'is-paused' : ''}`}>
@@ -76,15 +114,16 @@ export function Table({ view, act, clockOffset }: Props) {
               <div key={callBanner.key} className={`call-banner ${callBanner.tone}`} role="status">{callBanner.text}</div>
             )}
 
-            {Array.from({ length: 6 }, (_, seat) => (
+            {Array.from({ length: view.playerCount }, (_, seat) => (
               <Seat
                 key={seat}
                 seat={seat}
                 view={view}
                 names={names}
-                pos={SEAT_POS[rel(seat)]}
-                top={[2, 3, 4].includes(rel(seat))}
+                pos={layout.seats[rel(seat)]}
+                top={layout.top.includes(rel(seat))}
                 active={active === seat}
+                secondsLeft={timedSeats.has(seat) ? secs : null}
               />
             ))}
 
@@ -98,15 +137,18 @@ export function Table({ view, act, clockOffset }: Props) {
             </div>
 
             {trickToShow.map((p) => {
-              const [x, y] = TRICK_POS[rel(p.seat)]
+              const [x, y] = layout.trick[rel(p.seat)]
+              const [sx, sy] = layout.seats[rel(p.seat)]
               return (
                 <div
                   key={`${g.tricksPlayed}-${p.seat}-${p.card}`}
                   className={`trick-card ${trickWinner === p.seat ? 'winner' : ''} ${trickWinner !== null && trickWinner !== p.seat ? 'loser' : ''}`}
-                  style={{ left: `${x}%`, top: `${y}%`, '--from-x': `${(SEAT_POS[rel(p.seat)][0] - x) * 3}px`, '--from-y': `${(SEAT_POS[rel(p.seat)][1] - y) * 3}px` } as CSSProperties}
+                  style={{ left: `${x}%`, top: `${y}%`, '--from-x': `${(sx - x) * 3}px`, '--from-y': `${(sy - y) * 3}px` } as CSSProperties}
                 >
                   <PlayingCard card={p.card} size="sm" highlight={trickWinner === p.seat} />
                   <span className={`trick-label team-${teamOfSeat(p.seat)}`}>{names.label(p.seat)}</span>
+                  {p.auto === 'autoplay' && <span className="auto-label">Auto-played (only legal card)</span>}
+                  {p.auto === 'timeout' && <span className="auto-label">Random (time&apos;s up)</span>}
                 </div>
               )
             })}
@@ -135,11 +177,11 @@ export function Table({ view, act, clockOffset }: Props) {
             const isBlind = card === g.blindTrumpCard
             return (
               <PlayingCard
-                key={`${g.handNo}-${card}`}
+                key={`${g.roundNo}-${card}`}
                 card={card}
                 size="lg"
                 className="deal-in"
-                style={{ animationDelay: `${(dealIndex % 4) * 110}ms` }}
+                style={{ animationDelay: `${(dealIndex % m.cardsPerDeal) * 110}ms` }}
                 playable={legal.has(card) && !pending && !paused}
                 dimmed={myTurnToPlay && !legal.has(card)}
                 badge={isBlind ? 'Revealed trump' : undefined}
@@ -150,7 +192,7 @@ export function Table({ view, act, clockOffset }: Props) {
           {hand.length === 0 && <div className="muted empty-hand">{dealing ? 'Dealing…' : 'No cards'}</div>}
         </section>
 
-        {g.activePhase === 'handOver' && g.result && <HandSummary view={view} names={names} act={act} />}
+        {g.activePhase === 'roundOver' && g.result && <RoundSummary view={view} names={names} act={act} />}
       </div>
 
       <Sidebar view={view} names={names} act={act} clockOffset={clockOffset} />
@@ -159,7 +201,7 @@ export function Table({ view, act, clockOffset }: Props) {
   )
 }
 
-function Seat({ seat, view, names, pos, top, active }: {
+function Seat({ seat, view, names, pos, top, active, secondsLeft }: {
   seat: number
   view: RoomView
   names: Names
@@ -167,6 +209,8 @@ function Seat({ seat, view, names, pos, top, active }: {
   /** Seats across the table show their name above their cards. */
   top: boolean
   active: boolean
+  /** The turn countdown, when the clock is running for this seat. */
+  secondsLeft: number | null
 }) {
   const g = view.game!
   const p = names.bySeat(seat)
@@ -194,8 +238,8 @@ function Seat({ seat, view, names, pos, top, active }: {
     >
       {!isMe && count > 0 && (
         <div className="backs" aria-label={`${count} cards`}>
-          {Array.from({ length: Math.min(count, 8) }, (_, i) => (
-            <CardBack key={`${g.handNo}-${i}`} className="deal-in" style={{ '--i': i, animationDelay: `${(i % 4) * 110}ms` } as CSSProperties} />
+          {Array.from({ length: count }, (_, i) => (
+            <CardBack key={`${g.roundNo}-${i}`} className="deal-in" style={{ '--i': i, animationDelay: `${(i % view.rules.cardsPerDeal) * 110}ms` } as CSSProperties} />
           ))}
           <span className="count">{count}</span>
         </div>
@@ -204,6 +248,7 @@ function Seat({ seat, view, names, pos, top, active }: {
         {seat === g.dealer && <span className="dealer-chip" title="Dealer">D</span>}
         <span className="seat-name">{p?.username ?? '—'}{isMe && <span className="you"> (you)</span>}</span>
         {p && !p.connected && <span className="tag warn">disconnected</span>}
+        {secondsLeft !== null && <span className={`seat-timer ${secondsLeft <= 10 ? 'low' : ''}`}>{secondsLeft}s</span>}
         <span className="seat-team">{names.team(team)}</span>
       </div>
       {bubble && <div className={`bubble ${isDeclarer ? 'declarer' : ''}`}>{bubble}</div>}
@@ -221,20 +266,22 @@ function joinNames(list: string[]): string {
   return `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`
 }
 
-/** Turns new game events into transient banners, the blind trump reveal and the last-trick pause. */
-function useEventEffects(handNo: number, events: GameEvent[], names: Names, view: RoomView) {
+/** Turns new game events into transient banners, the blind trump reveal, time's-up notices and the last-trick pause. */
+function useEventEffects(roundNo: number, events: GameEvent[], names: Names, view: RoomView) {
   const [callBanner, setCallBanner] = useState<Banner | null>(null)
+  const [autoNotice, setAutoNotice] = useState<{ key: number; text: string } | null>(null)
   const [reveal, setReveal] = useState<{ card: Card; seat: number } | null>(null)
   const [showLastTrick, setShowLastTrick] = useState(false)
-  const seen = useRef<{ hand: number; id: number } | null>(null)
+  const seen = useRef<{ round: number; id: number } | null>(null)
+  const forcedBid = view.rules.forcedBid
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
   useEffect(() => {
     const lastId = events.at(-1)?.id ?? 0
     const prev = seen.current
-    seen.current = { hand: handNo, id: lastId }
+    seen.current = { round: roundNo, id: lastId }
     if (!prev) return // first render (e.g. after a refresh): don't replay old events
-    const fresh = events.filter((e) => prev.hand !== handNo || e.id > prev.id)
+    const fresh = events.filter((e) => prev.round !== roundNo || e.id > prev.id)
     if (fresh.length === 0) return
 
     const later = (key: string, ms: number, fn: () => void) => {
@@ -248,11 +295,11 @@ function useEventEffects(handNo: number, events: GameEvent[], names: Names, view
       switch (e.type) {
         case 'halfCourt': text = `${names.label(e.seat)} (${teamOf(e.seat)}) called Half court`; break
         case 'fullCourt': text = `${names.label(e.seat)} (${teamOf(e.seat)}) called Full court`; break
-        case 'blindTrump': text = `${names.label(e.seat)} bid 5 (compulsory) - blind trump`; break
+        case 'blindTrump': text = `${names.label(e.seat)} bid ${forcedBid} (compulsory) - blind trump`; break
         case 'trump':
           if (e.contractType === 'halfCourt') text = `${names.label(e.seat)} (${teamOf(e.seat)}) called Half court - ${trumpName(e.trump)}`
           else if (e.contractType === 'fullCourt') text = `${names.label(e.seat)} (${teamOf(e.seat)}) called Full court - ${trumpName(e.trump)}`
-          else if (e.forced) text = `${names.label(e.seat)} bid 5 (compulsory) - chose ${trumpName(e.trump)}`
+          else if (e.forced) text = `${names.label(e.seat)} bid ${forcedBid} (compulsory) - chose ${trumpName(e.trump)}`
           else { text = `${names.label(e.seat)} chose ${trumpName(e.trump)} as trump`; tone = 'info' }
           break
         case 'blindReveal':
@@ -265,16 +312,20 @@ function useEventEffects(handNo: number, events: GameEvent[], names: Names, view
           setShowLastTrick(true)
           later('trick', 1800, () => setShowLastTrick(false))
           break
+        case 'timeout':
+          setAutoNotice({ key: e.id + roundNo * 1000, text: `Time's up - ${TIMEOUT_TEXT[e.move]} ${joinNames(e.seats.map((s) => names.name(s)))}` })
+          later('auto', 4000, () => setAutoNotice(null))
+          break
       }
       if (text) {
-        const banner = { key: e.id + handNo * 1000, text, tone }
+        const banner = { key: e.id + roundNo * 1000, text, tone }
         setCallBanner(banner)
         later('banner', tone === 'trick' ? 1800 : 3500, () => setCallBanner(null))
       }
     }
-  }, [handNo, events, names, view.code])
+  }, [roundNo, events, names, view.code, forcedBid])
 
   useEffect(() => () => { for (const t of Object.values(timers.current)) clearTimeout(t) }, [])
 
-  return { callBanner, reveal, showLastTrick }
+  return { callBanner, reveal, showLastTrick, autoNotice }
 }

@@ -1,16 +1,17 @@
-// Pure hand-level game logic. Every function takes a GameState and returns a
+// Pure round-level game logic. A round is one full deal: deal, bid, play
+// every trick, score. Every function takes a GameState and returns a
 // new one (the input is never mutated) or throws a GameError for illegal moves.
 
 import {
   type Card, type Rng, type Suit, type TeamId, type Trump,
   createDeck, isSuit, isTrump, otherTeam, rankValue, shuffle, suitOf, teamOfSeat,
 } from './cards.ts'
-import { type ContractType, RULES } from './rules.ts'
+import { type ContractType, type ModeRules, type PlayerCount, RULES, modeRules } from './rules.ts'
 
 export type Phase =
   | 'dealing1' | 'bidding' | 'dealerTrumpMode' | 'halfCourtTrump' | 'halfCourtPlay'
   | 'chooseTrump' | 'dealing2' | 'blindTrumpReveal' | 'fullCourtCall' | 'fullCourtTrump'
-  | 'playing' | 'handOver' | 'paused'
+  | 'playing' | 'roundOver' | 'paused'
 
 export type BidCall =
   | { seat: number; call: 'bid'; amount: number; forced: boolean }
@@ -23,14 +24,22 @@ export interface Contract {
   team: TeamId
   /** The number bid; null for half court / full court. */
   bid: number | null
-  /** True for the dealer's compulsory bid of 5. */
+  /** True for the dealer's compulsory bid (5, or 7 with 4 players). */
   forced: boolean
 }
 
-export interface TrickPlay { seat: number; card: Card }
+/**
+ * Why the server played a card for someone: 'autoplay' when it was their only
+ * legal card, 'timeout' when their turn timer ran out.
+ */
+export type AutoReason = 'autoplay' | 'timeout'
+export interface TrickPlay { seat: number; card: Card; auto?: AutoReason }
 export interface CompletedTrick { plays: TrickPlay[]; winner: number }
 
-export interface HandResult {
+/** What the server did for a player whose turn timer ran out. */
+export type TimeoutMove = 'play' | 'pass' | 'forcedBid' | 'trump' | 'noFullCourt'
+
+export interface RoundResult {
   contractType: ContractType
   declarer: number
   team: TeamId
@@ -42,6 +51,11 @@ export interface HandResult {
   tricksWon: Record<TeamId, number>
   made: boolean
   points: number
+  /**
+   * A number bid that ended before the last trick, because the other team had
+   * already won too many tricks for the bid to be made.
+   */
+  endedEarly: boolean
 }
 
 export type GameEvent = { id: number } & (
@@ -54,20 +68,23 @@ export type GameEvent = { id: number } & (
   | { type: 'fullCourt'; seat: number }
   | { type: 'noFullCourt'; seat: number }
   | { type: 'trick'; winner: number; plays: TrickPlay[] }
-  | { type: 'handOver'; made: boolean; team: TeamId; points: number }
+  | { type: 'timeout'; seats: number[]; move: TimeoutMove }
+  | { type: 'roundOver'; made: boolean; team: TeamId; points: number; endedEarly: boolean }
 )
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 type EventInput = DistributiveOmit<GameEvent, 'id'>
 
 export interface GameState {
+  /** 6 or 4; fixes every per-mode value (deal sizes, bids, tricks). */
+  players: PlayerCount
   phase: Phase
   /** The phase to return to when a pause ends. */
   pausedPhase: Phase | null
-  handNo: number
+  roundNo: number
   dealer: number
   deck: Card[]
-  /** Kept in deal order: indexes 0-3 are the first deal, 4-7 the second. */
+  /** Kept in deal order: the first cardsPerDeal cards are the first deal, the rest the second. */
   hands: Card[][]
   bids: BidCall[]
   /** Whose move it is (bidding, trump choice, card play); null when nobody's. */
@@ -81,7 +98,7 @@ export interface GameState {
   trick: TrickPlay[]
   tricks: CompletedTrick[]
   tricksWon: Record<TeamId, number>
-  result: HandResult | null
+  result: RoundResult | null
   ready: number[]
   events: GameEvent[]
 }
@@ -96,10 +113,9 @@ export class GameError extends Error {
   }
 }
 
-const SEATS = RULES.players
-
-export const nextSeat = (seat: number) => (seat + 1) % SEATS
-export const leftOfDealer = (s: Pick<GameState, 'dealer'>) => nextSeat(s.dealer)
+export const rulesOf = (s: Pick<GameState, 'players'>): ModeRules => modeRules(s.players)
+export const nextSeat = (s: Pick<GameState, 'players'>, seat: number) => (seat + 1) % s.players
+export const leftOfDealer = (s: Pick<GameState, 'players' | 'dealer'>) => nextSeat(s, s.dealer)
 
 function fail(message: string): never {
   throw new GameError(message)
@@ -127,20 +143,40 @@ function requireDeclarer(s: GameState, seat: number) {
   if (!s.contract || s.contract.declarer !== seat) fail('Only the declarer can do that')
 }
 
-export function totalTricks(s: Pick<GameState, 'contract'>): number {
-  return s.contract?.type === 'halfCourt' ? RULES.halfCourtTricks : RULES.tricksPerHand
+/** Tricks in this round: only the first deal's worth for half court. */
+export function totalTricks(s: Pick<GameState, 'contract' | 'players'>): number {
+  const m = rulesOf(s)
+  switch (s.contract?.type) {
+    case 'halfCourt': return m.halfCourtTricks
+    case 'fullCourt': return m.fullCourtTricks
+    default: return m.tricksPerRound
+  }
+}
+
+/**
+ * In a number-bid round, the number of tricks the non-bidding team must win
+ * for the bid to become impossible: tricksPerRound + 1 - bid.
+ */
+export function defeatThreshold(s: Pick<GameState, 'players'>, bid: number): number {
+  return rulesOf(s).tricksPerRound + 1 - bid
 }
 
 // ---------------------------------------------------------------- dealing
 
-export function startHand(handNo: number, dealer: number, rng: Rng = Math.random): GameState {
+export function startRound(
+  roundNo: number,
+  dealer: number,
+  rng: Rng = Math.random,
+  players: PlayerCount = RULES.defaultPlayers,
+): GameState {
   return {
+    players,
     phase: 'dealing1',
     pausedPhase: null,
-    handNo,
+    roundNo,
     dealer,
     deck: shuffle(createDeck(), rng),
-    hands: Array.from({ length: SEATS }, () => []),
+    hands: Array.from({ length: players }, () => []),
     bids: [],
     currentTurn: null,
     contract: null,
@@ -157,29 +193,31 @@ export function startHand(handNo: number, dealer: number, rng: Rng = Math.random
   }
 }
 
-function dealRound(s: GameState) {
+/** One pass around the table, cardsPerDeal cards each, starting left of the dealer. */
+function dealOnce(s: GameState) {
+  const { cardsPerDeal } = rulesOf(s)
   let seat = leftOfDealer(s)
-  for (let i = 0; i < SEATS; i++) {
-    s.hands[seat].push(...s.deck.splice(0, RULES.cardsPerDeal))
-    seat = nextSeat(seat)
+  for (let i = 0; i < s.players; i++) {
+    s.hands[seat].push(...s.deck.splice(0, cardsPerDeal))
+    seat = nextSeat(s, seat)
   }
 }
 
-/** Step 1: four cards each, then bidding starts left of the dealer. */
+/** Step 1: the first deal (4 each, or 6 with 4 players), then bidding starts left of the dealer. */
 export function dealInitial(state: GameState): GameState {
   requirePhase(state, 'dealing1')
   const s = clone(state)
-  dealRound(s)
+  dealOnce(s)
   s.phase = 'bidding'
   s.currentTurn = leftOfDealer(s)
   return s
 }
 
-/** Step 3: the remaining four cards each. */
+/** Step 3: the second deal, the same number of cards again. */
 export function dealRest(state: GameState): GameState {
   requirePhase(state, 'dealing2')
   const s = clone(state)
-  dealRound(s)
+  dealOnce(s)
   s.phase = s.blindTrump ? 'blindTrumpReveal' : 'fullCourtCall'
   return s
 }
@@ -192,25 +230,26 @@ export function highestBid(s: Pick<GameState, 'bids'>): Extract<BidCall, { call:
   return best
 }
 
-/** True when it's the dealer's turn and all five players before them passed. */
+/** True when it's the dealer's turn and every player before them passed. */
 export function isForcedDealerTurn(s: GameState): boolean {
   return s.phase === 'bidding' && s.currentTurn === s.dealer &&
-    s.bids.length === SEATS - 1 && s.bids.every((b) => b.call === 'pass')
+    s.bids.length === s.players - 1 && s.bids.every((b) => b.call === 'pass')
 }
 
 /** The number bids the current bidder may make. */
 export function validBidAmounts(s: GameState): number[] {
   if (s.phase !== 'bidding') return []
-  if (isForcedDealerTurn(s)) return [RULES.minBid]
-  const floor = (highestBid(s)?.amount ?? RULES.minBid - 1) + 1
+  const { minBid, maxBid, forcedBid } = rulesOf(s)
+  if (isForcedDealerTurn(s)) return [forcedBid]
+  const floor = (highestBid(s)?.amount ?? minBid - 1) + 1
   const out: number[] = []
-  for (let n = Math.max(floor, RULES.minBid); n <= RULES.maxBid; n++) out.push(n)
+  for (let n = Math.max(floor, minBid); n <= maxBid; n++) out.push(n)
   return out
 }
 
 function finishBiddingTurn(s: GameState, seat: number) {
   if (seat !== s.dealer) {
-    s.currentTurn = nextSeat(seat)
+    s.currentTurn = nextSeat(s, seat)
     return
   }
   // The dealer bids last; bidding goes around once only.
@@ -224,11 +263,12 @@ function finishBiddingTurn(s: GameState, seat: number) {
 export function placeBid(state: GameState, seat: number, amount: number): GameState {
   requirePhase(state, 'bidding')
   requireTurn(state, seat)
-  if (!Number.isInteger(amount) || amount < RULES.minBid || amount > RULES.maxBid) {
-    fail(`Bids must be between ${RULES.minBid} and ${RULES.maxBid}`)
+  const { minBid, maxBid, forcedBid } = rulesOf(state)
+  if (!Number.isInteger(amount) || amount < minBid || amount > maxBid) {
+    fail(`Bids must be between ${minBid} and ${maxBid}`)
   }
   const forced = isForcedDealerTurn(state)
-  if (forced && amount !== RULES.minBid) fail(`Everyone passed: you must bid ${RULES.minBid} or call Half court`)
+  if (forced && amount !== forcedBid) fail(`Everyone passed: you must bid ${forcedBid} or call Half court`)
   const high = highestBid(state)
   if (high && amount <= high.amount) fail(`You must bid higher than ${high.amount}`)
   const s = clone(state)
@@ -241,7 +281,7 @@ export function placeBid(state: GameState, seat: number, amount: number): GameSt
 export function pass(state: GameState, seat: number): GameState {
   requirePhase(state, 'bidding')
   requireTurn(state, seat)
-  if (isForcedDealerTurn(state)) fail(`Everyone passed: the dealer must bid ${RULES.minBid} or call Half court`)
+  if (isForcedDealerTurn(state)) fail(`Everyone passed: the dealer must bid ${rulesOf(state).forcedBid} or call Half court`)
   const s = clone(state)
   s.bids.push({ seat, call: 'pass' })
   emit(s, { type: 'pass', seat })
@@ -266,7 +306,7 @@ export function callHalfCourt(state: GameState, seat: number): GameState {
 
 /**
  * Sets trump for whichever contract is waiting on it:
- * - number bid (incl. the dealer's forced 5 via "Choose trump"): a suit
+ * - number bid (incl. the dealer's forced bid via "Choose trump"): a suit
  * - half court / full court: a suit or "none"
  */
 export function chooseTrump(state: GameState, seat: number, trump: Trump): GameState {
@@ -299,7 +339,7 @@ export function chooseTrump(state: GameState, seat: number, trump: Trump): GameS
   return s
 }
 
-/** Only for the dealer's forced bid of 5: trump comes from a random second-deal card. */
+/** Only for the dealer's forced bid: trump comes from a random second-deal card. */
 export function chooseBlindTrump(state: GameState, seat: number): GameState {
   requirePhase(state, 'dealerTrumpMode')
   requireDeclarer(state, seat)
@@ -312,11 +352,17 @@ export function chooseBlindTrump(state: GameState, seat: number): GameState {
   return s
 }
 
-/** Picks one of the dealer's four second-deal cards at random; its suit becomes trump. */
+/** The dealer's cards from the second deal (hands are kept in deal order). */
+export function secondDealCards(s: GameState, seat: number): Card[] {
+  const { cardsPerDeal } = rulesOf(s)
+  return s.hands[seat].slice(cardsPerDeal, cardsPerDeal * 2)
+}
+
+/** Picks one of the dealer's second-deal cards (4, or 6 with 4 players) at random; its suit becomes trump. */
 export function revealBlindTrump(state: GameState, rng: Rng = Math.random): GameState {
   requirePhase(state, 'blindTrumpReveal')
   const s = clone(state)
-  const newCards = s.hands[s.dealer].slice(RULES.cardsPerDeal, RULES.cardsPerDeal * 2)
+  const newCards = secondDealCards(s, s.dealer)
   const card = newCards[Math.floor(rng() * newCards.length)]
   s.blindTrumpCard = card
   s.trump = suitOf(card)
@@ -352,7 +398,7 @@ export function declineFullCourt(state: GameState, seat: number): GameState {
   const s = clone(state)
   s.fullCourtDeclines.push(seat)
   emit(s, { type: 'noFullCourt', seat })
-  if (s.fullCourtDeclines.length === SEATS) {
+  if (s.fullCourtDeclines.length === s.players) {
     s.phase = 'playing'
     s.currentTurn = leftOfDealer(s)
   }
@@ -379,16 +425,27 @@ export function resolveTrick(plays: readonly TrickPlay[], trump: Trump | null): 
   return contenders.reduce((best, p) => (rankValue(p.card) > rankValue(best.card) ? p : best)).seat
 }
 
-export function playCard(state: GameState, seat: number, card: Card): GameState {
+/**
+ * True once a number bid can no longer be made: the non-bidding team has won
+ * tricksPerRound + 1 - bid tricks (6 players: 9 - bid; 4 players: 13 - bid).
+ */
+export function bidDefeated(s: GameState): boolean {
+  const c = s.contract
+  if (!c || c.type !== 'bid' || c.bid === null) return false
+  return s.tricksWon[otherTeam(c.team)] >= defeatThreshold(s, c.bid)
+}
+
+/** `auto` marks a card the server played for the player (only legal card, or time ran out). */
+export function playCard(state: GameState, seat: number, card: Card, auto?: AutoReason): GameState {
   requirePhase(state, 'playing', 'halfCourtPlay')
   requireTurn(state, seat)
   if (!state.hands[seat].includes(card)) fail("That card isn't in your hand")
   if (!getLegalMoves(state, seat).includes(card)) fail('You must follow the suit led')
   const s = clone(state)
   s.hands[seat] = s.hands[seat].filter((c) => c !== card)
-  s.trick.push({ seat, card })
-  if (s.trick.length < SEATS) {
-    s.currentTurn = nextSeat(seat)
+  s.trick.push(auto ? { seat, card, auto } : { seat, card })
+  if (s.trick.length < s.players) {
+    s.currentTurn = nextSeat(s, seat)
     return s
   }
   const winner = resolveTrick(s.trick, s.trump)
@@ -397,15 +454,17 @@ export function playCard(state: GameState, seat: number, card: Card): GameState 
   emit(s, { type: 'trick', winner, plays: s.trick })
   s.trick = []
   const contract = s.contract!
+  // Half court and full court fail on the first trick lost.
   const lostAllOrNothing = contract.type !== 'bid' && teamOfSeat(winner) !== contract.team
-  if (lostAllOrNothing || s.tricks.length === totalTricks(s)) return finishHand(s)
+  if (lostAllOrNothing || s.tricks.length === totalTricks(s)) return finishRound(s, false)
+  if (bidDefeated(s)) return finishRound(s, true)
   s.currentTurn = winner
   return s
 }
 
 // ---------------------------------------------------------------- scoring
 
-export function scoreHand(s: GameState): HandResult {
+export function scoreRound(s: GameState, endedEarly = false): RoundResult {
   const c = s.contract
   if (!c || s.trump === null) fail('No contract to score')
   const tricksWon = { ...s.tricksWon }
@@ -423,20 +482,29 @@ export function scoreHand(s: GameState): HandResult {
     tricksWon,
     made,
     points: made ? RULES.scores[c.type].made : RULES.scores[c.type].failed,
+    endedEarly: endedEarly && !made,
   }
 }
 
-function finishHand(s: GameState): GameState {
-  s.result = scoreHand(s)
-  s.phase = 'handOver'
+function finishRound(s: GameState, endedEarly: boolean): GameState {
+  s.result = scoreRound(s, endedEarly)
+  s.phase = 'roundOver'
   s.currentTurn = null
   s.ready = []
-  emit(s, { type: 'handOver', made: s.result.made, team: s.result.team, points: s.result.points })
+  const { made, team, points } = s.result
+  emit(s, { type: 'roundOver', made, team, points, endedEarly: s.result.endedEarly })
+  return s
+}
+
+/** Records, for everyone to see, that the server moved for players whose time ran out. */
+export function noteTimeout(state: GameState, seats: number[], move: TimeoutMove): GameState {
+  const s = clone(state)
+  emit(s, { type: 'timeout', seats, move })
   return s
 }
 
 export function markReady(state: GameState, seat: number): GameState {
-  requirePhase(state, 'handOver')
+  requirePhase(state, 'roundOver')
   if (state.ready.includes(seat)) return state
   const s = clone(state)
   s.ready.push(seat)

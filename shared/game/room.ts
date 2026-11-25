@@ -1,13 +1,16 @@
-// Pure room-level logic: lobby, teams, seats, and stitching hands together
-// into a never-ending game with team scores. Functions return a new Room.
+// Pure room-level logic: lobby, teams, seats, and stitching rounds together
+// into a game with team scores. Functions return a new Room.
 
-import { type Card, type Rng, type TeamId, type Trump, isCard, isTrump } from './cards.ts'
+import { type Card, type Rng, SUITS, type TeamId, type Trump, isCard, isTrump } from './cards.ts'
 import {
-  type GameState, GameError, callFullCourt, callHalfCourt, chooseBlindTrump, chooseTrump,
-  dealInitial, dealRest, declineFullCourt, markReady, pass, pauseGame, placeBid, playCard,
-  resumeGame, revealBlindTrump, startHand,
+  type GameState, GameError, type Phase, callFullCourt, callHalfCourt, chooseBlindTrump, chooseTrump,
+  dealInitial, dealRest, declineFullCourt, getLegalMoves, isForcedDealerTurn, markReady, noteTimeout, pass,
+  pauseGame, placeBid, playCard, resumeGame, revealBlindTrump, rulesOf, startRound,
 } from './game.ts'
-import { type ContractType, RULES } from './rules.ts'
+import { type ContractType, type PlayerCount, RULES, isPlayerCount, modeRules } from './rules.ts'
+
+/** Bumped whenever the stored Room shape changes; see migrate.ts. */
+export const ROOM_SCHEMA = 2
 
 export interface Player {
   id: string
@@ -19,8 +22,8 @@ export interface Player {
   connected: boolean
 }
 
-export interface HandRecord {
-  handNo: number
+export interface RoundRecord {
+  roundNo: number
   dealer: number
   contractType: ContractType
   declarer: number
@@ -32,26 +35,54 @@ export interface HandRecord {
   tricksWon: Record<TeamId, number>
   made: boolean
   points: number
-  /** Running team totals after this hand. */
+  /** The round stopped early because the bid could no longer be made. */
+  endedEarly: boolean
+  /** Running team totals after this round. */
   totals: Record<TeamId, number>
+}
+
+/** The final score of the previous game, shown in the lobby. */
+export interface LastGame {
+  teamNames: Record<TeamId, string>
+  scores: Record<TeamId, number>
+  rounds: number
+  endedAt: number
+}
+
+/**
+ * The clock on the current decision. `key` identifies the decision (whose
+ * turn, which trick, ...), so the timer restarts whenever the game moves on.
+ * While the game is paused, `dueAt` is null and `remainingMs` holds what was left.
+ */
+export interface TurnTimer {
+  key: string
+  /** 'autoplay': the player has exactly one legal card, played after a short pause. */
+  kind: 'turn' | 'autoplay'
+  dueAt: number | null
+  remainingMs: number | null
 }
 
 export type RoomStatus = 'lobby' | 'playing' | 'closed'
 
 export interface Room {
+  schema: number
   code: string
   hostId: string
   createdAt: number
   expiresAt: number
   status: RoomStatus
+  /** 6 (3 vs 3) or 4 (2 vs 2), chosen by the host when creating the room. */
+  playerCount: PlayerCount
   teamNames: Record<TeamId, string>
   /** Array order is join order; within a team it is also the seat order. */
   players: Player[]
   scores: Record<TeamId, number>
-  history: HandRecord[]
+  history: RoundRecord[]
   game: GameState | null
   /** When the next server-driven step (a deal or the blind trump pick) is due. */
   autoDueAt: number | null
+  turnTimer: TurnTimer | null
+  lastGame: LastGame | null
   closedReason: 'ended' | 'expired' | null
 }
 
@@ -114,19 +145,25 @@ export function createRoom(
   code: string,
   host: Pick<Player, 'id' | 'token' | 'username'>,
   now: number,
+  playerCount: PlayerCount = RULES.defaultPlayers,
 ): Room {
+  if (!isPlayerCount(playerCount)) fail('A room is for 4 or 6 players', 'BAD_MODE')
   const room: Room = {
+    schema: ROOM_SCHEMA,
     code,
     hostId: host.id,
     createdAt: now,
     expiresAt: now + RULES.roomTtlMs,
     status: 'lobby',
+    playerCount,
     teamNames: { ...RULES.defaultTeamNames },
     players: [],
     scores: { A: 0, B: 0 },
     history: [],
     game: null,
     autoDueAt: null,
+    turnTimer: null,
+    lastGame: null,
     closedReason: null,
   }
   return addPlayer(room, host)
@@ -134,7 +171,7 @@ export function createRoom(
 
 export function addPlayer(room: Room, p: Pick<Player, 'id' | 'token' | 'username'>): Room {
   if (room.status === 'closed') fail('This room has closed', 'CLOSED')
-  if (room.players.length >= RULES.players) fail('Room is full', 'ROOM_FULL')
+  if (room.players.length >= room.playerCount) fail('Room is full', 'ROOM_FULL')
   if (room.status !== 'lobby') fail('The game has already started', 'STARTED')
   const username = cleanUsername(p.username)
   const err = usernameError(username)
@@ -160,7 +197,9 @@ function setTeam(r: Room, targetId: string, team: TeamId | null) {
   const idx = r.players.findIndex((p) => p.id === targetId)
   const p = r.players[idx]
   if (p.team === team) return
-  if (team && teamMembers(r, team).length >= RULES.teamSize) fail(`${r.teamNames[team]} is full`, 'TEAM_FULL')
+  if (team && teamMembers(r, team).length >= modeRules(r.playerCount).teamSize) {
+    fail(`${r.teamNames[team]} is full`, 'TEAM_FULL')
+  }
   // Moving to the end of the list puts them last in their new team's seat order.
   r.players.splice(idx, 1)
   r.players.push({ ...p, team })
@@ -214,21 +253,22 @@ export function renameTeam(room: Room, actorId: string, team: TeamId, name: stri
   return r
 }
 
-/** Accepts a Room or a client RoomView. */
+/** Accepts a Room or a client RoomView. The room must be full with even teams. */
 export function canStartGame(
-  room: Pick<Room, 'status' | 'teamNames'> & { players: readonly { team: TeamId | null }[] },
+  room: Pick<Room, 'status' | 'teamNames' | 'playerCount'> & { players: readonly { team: TeamId | null }[] },
 ): { ok: true } | { ok: false; reason: string } {
   if (room.status !== 'lobby') return { ok: false, reason: 'The game has already started' }
-  const missing = RULES.players - room.players.length
+  const { players, teamSize } = modeRules(room.playerCount)
+  const missing = players - room.players.length
   if (missing > 0) return { ok: false, reason: `Waiting for ${missing} more player${missing === 1 ? '' : 's'}` }
   for (const team of ['A', 'B'] as const) {
-    const need = RULES.teamSize - teamMembers(room, team).length
+    const need = teamSize - teamMembers(room, team).length
     if (need > 0) return { ok: false, reason: `${room.teamNames[team]} needs ${need} more player${need === 1 ? '' : 's'}` }
   }
   return { ok: true }
 }
 
-/** Team A sits in seats 0, 2, 4 and Team B in 1, 3, 5, each in their team order. */
+/** Teammates alternate: Team A in the even seats (0, 2, 4) and Team B in the odd ones, each in team order. */
 export function assignSeats(players: readonly Player[]): Player[] {
   const next: Record<TeamId, number> = { A: 0, B: 1 }
   return players.map((p) => {
@@ -246,9 +286,34 @@ export function startGame(room: Room, actorId: string, rng: Rng = Math.random): 
   const r = clone(room)
   r.players = assignSeats(r.players).sort((a, b) => a.seat! - b.seat!)
   r.status = 'playing'
-  const dealer = Math.floor(rng() * RULES.players)
-  r.game = startHand(1, dealer, rng)
+  r.scores = { A: 0, B: 0 }
+  r.history = []
+  const dealer = Math.floor(rng() * r.playerCount)
+  r.game = startRound(1, dealer, rng, r.playerCount)
+  r.autoDueAt = null
+  r.turnTimer = null
   return syncPause(r)
+}
+
+/**
+ * The host ends the current game. Everyone stays in the room and goes back
+ * to the lobby with the same names and teams; the final score is kept as
+ * `lastGame` and the scores and round history start again from zero.
+ */
+export function endGame(room: Room, actorId: string, now: number): Room {
+  requireHost(room, actorId)
+  if (room.status !== 'playing') fail('There is no game to end')
+  const r = clone(room)
+  r.lastGame = { teamNames: { ...r.teamNames }, scores: { ...r.scores }, rounds: r.history.length, endedAt: now }
+  r.status = 'lobby'
+  r.game = null
+  r.autoDueAt = null
+  r.turnTimer = null
+  r.scores = { A: 0, B: 0 }
+  r.history = []
+  // Players stay sorted by seat, so each team keeps its seat order for the next game.
+  r.players = r.players.map((p) => ({ ...p, seat: null }))
+  return r
 }
 
 // ---------------------------------------------------------------- connection / pause
@@ -280,12 +345,12 @@ export function seatOf(room: Room, playerId: string): number {
   return p.seat
 }
 
-function recordHand(r: Room) {
+function recordRound(r: Room) {
   const g = r.game!
   const res = g.result!
   r.scores[res.team] += res.points
   r.history.push({
-    handNo: g.handNo,
+    roundNo: g.roundNo,
     dealer: g.dealer,
     contractType: res.contractType,
     declarer: res.declarer,
@@ -297,8 +362,21 @@ function recordHand(r: Room) {
     tricksWon: res.tricksWon,
     made: res.made,
     points: res.points,
+    endedEarly: res.endedEarly,
     totals: { ...r.scores },
   })
+}
+
+/** Stores the next game state, scoring the round when it just ended and dealing the next once all are ready. */
+function commit(room: Room, next: GameState, rng: Rng): Room {
+  const prev = room.game!
+  const r = clone(room)
+  r.game = next
+  if (prev.phase !== 'roundOver' && next.phase === 'roundOver') recordRound(r)
+  if (next.phase === 'roundOver' && next.ready.length === next.players) {
+    r.game = startRound(next.roundNo + 1, (next.dealer + 1) % next.players, rng, next.players)
+  }
+  return r
 }
 
 export function applyGameAction(room: Room, playerId: string, action: GameAction, rng: Rng = Math.random): Room {
@@ -324,14 +402,10 @@ export function applyGameAction(room: Room, playerId: string, action: GameAction
     case 'ready': next = markReady(g, seat); break
     default: fail('Unknown action')
   }
-  const r = clone(room)
-  r.game = next
-  if (g.phase !== 'handOver' && next.phase === 'handOver') recordHand(r)
-  if (next.phase === 'handOver' && next.ready.length === RULES.players) {
-    r.game = startHand(next.handNo + 1, (next.dealer + 1) % RULES.players, rng)
-  }
-  return r
+  return commit(room, next, rng)
 }
+
+// ---------------------------------------------------------------- server-driven steps
 
 /** How long the current phase lingers before advanceAuto, or null if it waits on players. */
 export function autoDelay(room: Room): number | null {
@@ -358,26 +432,144 @@ export function advanceAuto(room: Room, rng: Rng = Math.random): Room {
   return { ...clone(room), game: next }
 }
 
-/** Sets or clears autoDueAt to match the current phase. Returns the same object if unchanged. */
+/** Phases that wait on a player, and so run a turn timer. */
+const TIMED_PHASES: readonly Phase[] = [
+  'bidding', 'dealerTrumpMode', 'chooseTrump', 'halfCourtTrump', 'fullCourtTrump', 'fullCourtCall', 'playing', 'halfCourtPlay',
+]
+
+/** The game as it would be without a pause. */
+function unpaused(g: GameState): GameState {
+  return g.phase === 'paused' && g.pausedPhase ? { ...g, phase: g.pausedPhase } : g
+}
+
+/** Identifies the decision the table is waiting on, or null if it waits on nobody. */
+export function turnKey(game: GameState): string | null {
+  const g = unpaused(game)
+  if (!TIMED_PHASES.includes(g.phase)) return null
+  // Everyone answers the full court call at once, on one shared clock.
+  if (g.phase === 'fullCourtCall') return `${g.roundNo}:fullCourtCall`
+  return [g.roundNo, g.phase, g.currentTurn, g.bids.length, g.tricks.length, g.trick.length].join(':')
+}
+
+/** The seats the turn timer is running for. */
+export function timedSeats(game: GameState): number[] {
+  const g = unpaused(game)
+  if (!TIMED_PHASES.includes(g.phase)) return []
+  if (g.phase === 'fullCourtCall') {
+    return Array.from({ length: g.players }, (_, s) => s).filter((s) => !g.fullCourtDeclines.includes(s))
+  }
+  if (g.phase === 'bidding' || g.phase === 'playing' || g.phase === 'halfCourtPlay') return g.currentTurn === null ? [] : [g.currentTurn]
+  return g.contract ? [g.contract.declarer] : []
+}
+
+/** The one card the current player can play, if they have exactly one legal card. */
+export function onlyLegalCard(game: GameState): Card | null {
+  const g = unpaused(game)
+  if (g.currentTurn === null) return null
+  const legal = getLegalMoves(g, g.currentTurn)
+  return legal.length === 1 ? legal[0] : null
+}
+
+function scheduleTurn(room: Room, now: number): TurnTimer | null {
+  const g = room.game
+  const key = room.status === 'playing' && g ? turnKey(g) : null
+  if (!g || key === null) return null
+  let t = room.turnTimer
+  if (!t || t.key !== key) {
+    const kind = onlyLegalCard(g) !== null ? 'autoplay' : 'turn'
+    const ms = kind === 'autoplay' ? RULES.autoplayDelayMs : RULES.turnTimeoutSeconds * 1000
+    t = { key, kind, dueAt: now + ms, remainingMs: null }
+  }
+  const paused = g.phase === 'paused'
+  if (paused && t.dueAt !== null) {
+    t = { ...t, dueAt: null, remainingMs: Math.max(0, t.dueAt - now) }
+  } else if (!paused && t.dueAt === null) {
+    const floor = t.kind === 'turn' ? RULES.resumeGraceMs : 0
+    t = { ...t, dueAt: now + Math.max(t.remainingMs ?? 0, floor), remainingMs: null }
+  }
+  return t
+}
+
+const sameTimer = (a: TurnTimer | null, b: TurnTimer | null) =>
+  a === b || (a !== null && b !== null && a.key === b.key && a.kind === b.kind && a.dueAt === b.dueAt && a.remainingMs === b.remainingMs)
+
+/**
+ * Sets or clears autoDueAt (deals, blind trump) and the turn timer to match
+ * the current state. Returns the same object if nothing changed.
+ */
 export function scheduleAuto(room: Room, now: number): Room {
   const delay = autoDelay(room)
   const due = delay === null ? null : room.autoDueAt ?? now + delay
-  return due === room.autoDueAt ? room : { ...room, autoDueAt: due }
+  const timer = scheduleTurn(room, now)
+  if (due === room.autoDueAt && sameTimer(timer, room.turnTimer)) return room
+  return { ...room, autoDueAt: due, turnTimer: timer }
+}
+
+function pick<T>(items: readonly T[], rng: Rng): T {
+  return items[Math.floor(rng() * items.length)]
+}
+
+/**
+ * The move the server makes when a turn timer runs out:
+ * - card play: a random legal card (or the only legal card, for autoplay)
+ * - bidding: pass; the forced dealer bids the minimum with blind trump
+ * - any trump choice: a random suit
+ * - full court call: "No full court" for everyone who hasn't answered
+ */
+export function timeoutMove(g: GameState, kind: TurnTimer['kind'], rng: Rng = Math.random): GameState {
+  switch (g.phase) {
+    case 'playing':
+    case 'halfCourtPlay': {
+      const seat = g.currentTurn!
+      const only = onlyLegalCard(g)
+      if (kind === 'autoplay' && only) return playCard(g, seat, only, 'autoplay')
+      return playCard(noteTimeout(g, [seat], 'play'), seat, pick(getLegalMoves(g, seat), rng), 'timeout')
+    }
+    case 'bidding': {
+      const seat = g.currentTurn!
+      if (!isForcedDealerTurn(g)) return pass(noteTimeout(g, [seat], 'pass'), seat)
+      const bid = placeBid(noteTimeout(g, [seat], 'forcedBid'), seat, rulesOf(g).forcedBid)
+      return chooseBlindTrump(bid, seat)
+    }
+    case 'dealerTrumpMode':
+    case 'chooseTrump':
+    case 'halfCourtTrump':
+    case 'fullCourtTrump': {
+      const seat = g.contract!.declarer
+      return chooseTrump(noteTimeout(g, [seat], 'trump'), seat, pick(SUITS, rng))
+    }
+    case 'fullCourtCall': {
+      const seats = timedSeats(g)
+      let s = noteTimeout(g, seats, 'noFullCourt')
+      for (const seat of seats) s = declineFullCourt(s, seat)
+      return s
+    }
+    default:
+      fail('Nothing is waiting on a player')
+  }
 }
 
 /**
  * There are no timers in a serverless deployment, so the server calls this on
- * every request: it runs each automatic step that has come due. Returns the
- * same object if nothing changed.
+ * every request: it runs each automatic step that has come due (deals, the
+ * blind trump pick, autoplay and turn timeouts). Returns the same object if
+ * nothing changed.
  */
 export function runDueSteps(room: Room, now: number, rng: Rng = Math.random): Room {
   let r = scheduleAuto(room, now)
-  while (r.autoDueAt !== null && r.autoDueAt <= now) {
-    r = scheduleAuto({ ...advanceAuto(r, rng), autoDueAt: null }, now)
+  for (let guard = 0; guard < 100; guard++) {
+    if (r.autoDueAt !== null && r.autoDueAt <= now) {
+      r = scheduleAuto({ ...advanceAuto(r, rng), autoDueAt: null }, now)
+    } else if (r.game && r.turnTimer?.dueAt != null && r.turnTimer.dueAt <= now) {
+      const next = commit(r, timeoutMove(r.game, r.turnTimer.kind, rng), rng)
+      r = scheduleAuto({ ...next, turnTimer: null }, now)
+    } else {
+      break
+    }
   }
   return r
 }
 
 export function closeRoom(room: Room, reason: 'ended' | 'expired'): Room {
-  return { ...clone(room), status: 'closed', closedReason: reason, autoDueAt: null }
+  return { ...clone(room), status: 'closed', closedReason: reason, autoDueAt: null, turnTimer: null }
 }

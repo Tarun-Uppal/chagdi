@@ -6,6 +6,9 @@ import { api, storage } from './api.ts'
 export interface RoomState {
   view: RoomView | null
   closed: RoomClosed | null
+  /** Final scores of a game the host just ended; everyone is back in the lobby underneath. */
+  gameOver: RoomClosed | null
+  dismissGameOver: () => void
   notice: string | null
   /** False after a poll fails; true again once one succeeds. */
   connected: boolean
@@ -23,6 +26,8 @@ export function useRoom(): RoomState {
   const [session, setSession] = useState<Session | null>(storage.session)
   const [view, setView] = useState<RoomView | null>(null)
   const [closed, setClosed] = useState<RoomClosed | null>(null)
+  const [gameOver, setGameOver] = useState<RoomClosed | null>(null)
+  const prevView = useRef<RoomView | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [connected, setConnected] = useState(true)
   const [restoring, setRestoring] = useState(() => storage.session() !== null)
@@ -36,6 +41,8 @@ export function useRoom(): RoomState {
     storage.setSession(null)
     setSession(null)
     setView(null)
+    prevView.current = null
+    setGameOver(null)
     lastRev.current = 0
     setNotice(next.notice ?? null)
     if (next.closed) setClosed(next.closed)
@@ -47,7 +54,21 @@ export function useRoom(): RoomState {
     if (outcome.status === 'closed') return leave({ closed: outcome.info })
     if (outcome.rev < lastRev.current) return
     lastRev.current = outcome.rev
-    setView(outcome.view)
+    const prev = prevView.current
+    const next = outcome.view
+    prevView.current = next
+    // The host ended the game: show its final scores, using the history we last saw.
+    if (prev?.status === 'playing' && next.status === 'lobby' && next.lastGame) {
+      setGameOver({
+        code: next.code,
+        reason: 'ended',
+        teamNames: next.lastGame.teamNames,
+        scores: next.lastGame.scores,
+        history: prev.history,
+        players: prev.players.map((p) => ({ username: p.username, team: p.team, seat: p.seat })),
+      })
+    }
+    setView(next)
     setClockOffset(outcome.view.serverNow - Date.now())
   }, [leave])
 
@@ -111,8 +132,9 @@ export function useRoom(): RoomState {
   }, [session, apply])
 
   return {
-    view, closed, notice, connected, restoring, clockOffset, error, enter, act,
+    view, closed, gameOver, notice, connected, restoring, clockOffset, error, enter, act,
     dismissClosed: useCallback(() => setClosed(null), []),
+    dismissGameOver: useCallback(() => setGameOver(null), []),
   }
 }
 

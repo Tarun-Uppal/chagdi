@@ -1,5 +1,5 @@
 import {
-  type Card, type ContractType, type HandRecord, type PublicPlayer, type RoomView, type TeamId, type Trump,
+  type Card, type ContractType, type RoundRecord, type PublicPlayer, type RoomView, type TeamId, type Trump,
   SUIT_SYMBOLS, rankLabel, suitOf, trumpName,
 } from '../../shared/game/index.ts'
 
@@ -50,7 +50,7 @@ export function shortCard(card: Card): string {
   return `${rankLabel(card)}${SUIT_SYMBOLS[suitOf(card)]}`
 }
 
-export function recordTrump(h: HandRecord): string {
+export function recordTrump(h: RoundRecord): string {
   return h.blindTrumpCard ? `${trumpLabel(h.trump)} (blind)` : trumpLabel(h.trump)
 }
 

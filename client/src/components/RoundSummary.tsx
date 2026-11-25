@@ -1,5 +1,6 @@
-import { type RoomView, RULES, otherTeam } from '../../../shared/game/index.ts'
+import { type RoomView, otherTeam } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
+import { earlyEndReason } from '../game.ts'
 import { type Names, contractText, shortCard, trumpLabel } from '../names.ts'
 
 interface Props {
@@ -8,20 +9,26 @@ interface Props {
   act: (a: ClientAction) => Promise<unknown>
 }
 
-export function HandSummary({ view, names, act }: Props) {
+export function RoundSummary({ view, names, act }: Props) {
   const g = view.game!
+  const m = view.rules
   const r = g.result!
   const iAmReady = g.ready.includes(g.mySeat)
   const forced = g.contract?.forced ?? false
-  const target = r.contractType === 'bid' ? `${r.bid} of 8 tricks` : r.contractType === 'halfCourt' ? 'all 4 tricks' : 'all 8 tricks'
+  const target = r.contractType === 'bid'
+    ? `${r.bid} of ${m.tricksPerRound} tricks`
+    : `all ${r.contractType === 'halfCourt' ? m.halfCourtTricks : m.fullCourtTricks} tricks`
+  const early = earlyEndReason(r, names.team)
+  const seats = Array.from({ length: view.playerCount }, (_, s) => s)
 
   return (
     <div className="modal-backdrop">
-      <div className="modal hand-summary" role="dialog" aria-labelledby="hand-summary-title">
-        <h2 id="hand-summary-title">Hand {g.handNo} {r.made ? 'made' : 'failed'}</h2>
+      <div className="modal round-summary" role="dialog" aria-labelledby="round-summary-title">
+        <h2 id="round-summary-title">Round {g.roundNo} {r.made ? 'made' : 'failed'}</h2>
         <div className={`result-badge ${r.made ? 'made' : 'failed'}`}>
           {names.team(r.team)} {r.points > 0 ? `+${r.points}` : r.points}
         </div>
+        {early && <p className="early-end">{early}</p>}
         <dl className="summary-grid">
           <dt>Contract</dt>
           <dd>
@@ -55,9 +62,9 @@ export function HandSummary({ view, names, act }: Props) {
           {iAmReady ? 'Waiting for others…' : 'Ready'}
         </button>
         <p className="muted small">
-          {g.ready.length} / {RULES.players} ready
-          {g.ready.length < RULES.players && `: waiting for ${
-            Array.from({ length: RULES.players }, (_, s) => s).filter((s) => !g.ready.includes(s)).map((s) => names.label(s)).join(', ')
+          {g.ready.length} / {view.playerCount} ready
+          {g.ready.length < view.playerCount && `: waiting for ${
+            seats.filter((s) => !g.ready.includes(s)).map((s) => names.label(s)).join(', ')
           }`}
         </p>
       </div>

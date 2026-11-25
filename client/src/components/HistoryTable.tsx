@@ -1,15 +1,15 @@
-import type { HandRecord, TeamId } from '../../../shared/game/index.ts'
+import type { RoundRecord, TeamId } from '../../../shared/game/index.ts'
 import { contractText, recordTrump } from '../names.ts'
 
 interface Props {
-  history: HandRecord[]
+  history: RoundRecord[]
   teamNames: Record<TeamId, string>
   /** Seat → display name. */
   name: (seat: number) => string
 }
 
 export function HistoryTable({ history, teamNames, name }: Props) {
-  if (history.length === 0) return <p className="muted small">No hands played yet.</p>
+  if (history.length === 0) return <p className="muted small">No rounds played yet.</p>
   return (
     <div className="history-scroll">
       <table className="history-table">
@@ -27,8 +27,8 @@ export function HistoryTable({ history, teamNames, name }: Props) {
         </thead>
         <tbody>
           {history.slice().reverse().map((h) => (
-            <tr key={h.handNo}>
-              <td>{h.handNo}</td>
+            <tr key={h.roundNo}>
+              <td>{h.roundNo}</td>
               <td>{name(h.dealer)}</td>
               <td>
                 {contractText(h.contractType, h.bid)}
@@ -38,6 +38,7 @@ export function HistoryTable({ history, teamNames, name }: Props) {
               <td>{recordTrump(h)}</td>
               <td className={h.made ? 'made' : 'failed'}>
                 {h.made ? 'Made' : 'Failed'} {h.points > 0 ? `+${h.points}` : h.points}
+                {h.endedEarly && <span className="muted" title="Ended early: the bid could no longer be made"> (early)</span>}
               </td>
               <td className="num">{h.totals.A}</td>
               <td className="num">{h.totals.B}</td>

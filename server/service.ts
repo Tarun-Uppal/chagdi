@@ -1,14 +1,14 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import {
   type GameAction, GameError, type Rng, type Room, RULES, addPlayer, applyGameAction, buildRoomView, closeRoom,
-  createRoom, joinTeam, movePlayer, removePlayer, renameTeam, reorderPlayer, runDueSteps, scheduleAuto,
-  setConnected, startGame,
+  createRoom, endGame, isPlayerCount, joinTeam, migrateRoom, movePlayer, removePlayer, renameTeam, reorderPlayer,
+  runDueSteps, scheduleAuto, setConnected, startGame,
 } from '../shared/game/index.ts'
 import type { ApiRequests, ApiResponses, ClientAction, LobbyAction, Outcome, RoomClosed, Session } from '../shared/protocol.ts'
 import type { LoadedRoom, RoomStore } from './store.ts'
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-const LOBBY_ACTIONS = new Set<string>(['joinTeam', 'movePlayer', 'reorder', 'renameTeam', 'remove', 'leave', 'start', 'endRoom'])
+const LOBBY_ACTIONS = new Set<string>(['joinTeam', 'movePlayer', 'reorder', 'renameTeam', 'remove', 'leave', 'start', 'endGame'])
 const MAX_ATTEMPTS = 8
 
 const RNG_RANGE = 2 ** 47
@@ -34,7 +34,8 @@ export function closedInfo(room: Room): RoomClosed {
 /**
  * Brings a stored room up to date before anyone looks at it: closes it once
  * expired, marks players connected/disconnected from their last poll (which
- * also pauses/resumes the game), and runs any deal that has come due.
+ * also pauses/resumes the game and its turn timer), and runs any step that
+ * has come due: a deal, the blind trump pick, an autoplay or a turn timeout.
  * Returns the same object when nothing changed, so idle polls don't write.
  */
 export function reconcile(room: Room, presence: Record<string, number>, now: number, rng: Rng): Room {
@@ -62,10 +63,12 @@ export function createService({ store, now = Date.now, rng = secureRng }: Servic
     return code.trim().toUpperCase()
   }
 
-  async function loadOrFail(code: string, seen?: { token: string; now: number }): Promise<LoadedRoom> {
+  /** Loads a room, upgrading one saved by an older version (`migrated` says it needs saving). */
+  async function loadOrFail(code: string, seen?: { token: string; now: number }): Promise<LoadedRoom & { migrated: boolean }> {
     const loaded = await store.load(code, seen)
     if (!loaded) throw new GameError('Room not found. Check the code and try again.', 'NOT_FOUND')
-    return loaded
+    const room = migrateRoom(loaded.room)
+    return { ...loaded, room, migrated: room !== loaded.room }
   }
 
   /**
@@ -77,7 +80,7 @@ export function createService({ store, now = Date.now, rng = secureRng }: Servic
   async function update(
     code: string,
     token: string,
-    change?: (room: Room, playerId: string) => Room | 'left',
+    change?: (room: Room, playerId: string, now: number) => Room | 'left',
   ): Promise<Outcome> {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       const t = now()
@@ -86,7 +89,7 @@ export function createService({ store, now = Date.now, rng = secureRng }: Servic
       if (!player) throw new GameError('You are no longer in this room', 'GONE')
       let next = reconcile(loaded.room, loaded.presence, t, rng)
       if (change && next.status !== 'closed') {
-        const changed = change(next, player.id)
+        const changed = change(next, player.id, t)
         if (changed === 'left') {
           const after = removePlayer(next, player.id, player.id)
           // An empty room is deleted straight away.
@@ -96,13 +99,13 @@ export function createService({ store, now = Date.now, rng = secureRng }: Servic
         }
         next = scheduleAuto(changed, t)
       }
-      if (next === loaded.room) return outcome(next, loaded.version, player.id, t)
+      if (next === loaded.room && !loaded.migrated) return outcome(next, loaded.version, player.id, t)
       if (await store.save(next, loaded.version, keepUntil(next, t))) return outcome(next, loaded.version + 1, player.id, t)
     }
     throw new GameError('The table is busy. Please try again.', 'BUSY')
   }
 
-  function applyLobbyAction(room: Room, playerId: string, action: LobbyAction): Room | 'left' {
+  function applyLobbyAction(room: Room, playerId: string, action: LobbyAction, t: number): Room | 'left' {
     switch (action.type) {
       case 'joinTeam': return joinTeam(room, playerId, action.team ?? null)
       case 'movePlayer': return movePlayer(room, playerId, String(action.playerId), action.team ?? null)
@@ -113,20 +116,22 @@ export function createService({ store, now = Date.now, rng = secureRng }: Servic
         return removePlayer(room, playerId, String(action.playerId))
       case 'leave': return 'left'
       case 'start': return startGame(room, playerId, rng)
-      case 'endRoom':
-        if (room.hostId !== playerId) throw new GameError('Only the host can end the room', 'NOT_HOST')
-        return closeRoom(room, 'ended')
+      case 'endGame':
+        if (room.hostId !== playerId) throw new GameError('Only the host can end the game', 'NOT_HOST')
+        return endGame(room, playerId, t)
     }
   }
 
   return {
     async create(req: ApiRequests['create']): Promise<ApiResponses['create']> {
       const host = { id: randomUUID(), token: randomUUID(), username: String(req?.username ?? '') }
+      const playerCount = req?.playerCount ?? RULES.defaultPlayers
+      if (!isPlayerCount(playerCount)) throw new GameError('A room is for 4 or 6 players', 'BAD_MODE')
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         let code = ''
         for (let i = 0; i < RULES.roomCodeLength; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]
         const t = now()
-        const room = createRoom(code, host, t) // validates the username
+        const room = createRoom(code, host, t, playerCount) // validates the username
         if (!(await store.save(room, 0, keepUntil(room, t)))) continue // code taken; try another
         await store.touch(code, host.token, t)
         const session: Session = { code, playerId: host.id, token: host.token }
@@ -159,9 +164,9 @@ export function createService({ store, now = Date.now, rng = secureRng }: Servic
     async action(req: ApiRequests['action']): Promise<ApiResponses['action']> {
       const action = req?.action as ClientAction | undefined
       if (!action || typeof action !== 'object') throw new GameError('Unknown action')
-      const result = await update(cleanCode(req?.code), String(req?.token ?? ''), (room, playerId) =>
+      const result = await update(cleanCode(req?.code), String(req?.token ?? ''), (room, playerId, t) =>
         LOBBY_ACTIONS.has(action.type)
-          ? applyLobbyAction(room, playerId, action as LobbyAction)
+          ? applyLobbyAction(room, playerId, action as LobbyAction, t)
           : applyGameAction(room, playerId, action as GameAction, rng))
       return { outcome: result }
     },

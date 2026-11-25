@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import { type RoomView, RULES, type TeamId, otherTeam } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
 import { bidCallText, contractLine } from '../game.ts'
-import { type Names, formatDuration, trumpLabel } from '../names.ts'
+import { type Names, formatDuration } from '../names.ts'
 import { useNow } from '../useRoom.ts'
 import { HistoryTable } from './HistoryTable.tsx'
 
@@ -13,6 +14,8 @@ interface Props {
 }
 
 const TEAMS: TeamId[] = ['A', 'B']
+/** Matches the CSS breakpoint where the sidebar drops below the table. */
+const WIDE = '(min-width: 1081px)'
 
 export function Sidebar({ view, names, act, clockOffset }: Props) {
   const g = view.game!
@@ -23,10 +26,12 @@ export function Sidebar({ view, names, act, clockOffset }: Props) {
   const c = g.contract
   const line = contractLine(g, names)
   const needed = c ? (c.type === 'bid' ? c.bid! : g.totalTricks) : null
+  // Secondary details start open on wide screens and collapsed on phones.
+  const [open] = useState(() => typeof window === 'undefined' || window.matchMedia(WIDE).matches)
 
-  function endRoom() {
-    if (window.confirm('End the room for everyone? Final team scores will be shown and the room will be deleted.')) {
-      void act({ type: 'endRoom' })
+  function endGame() {
+    if (window.confirm('End the game for everyone? Final team scores will be shown, then everyone returns to the lobby of this room.')) {
+      void act({ type: 'endGame' })
     }
   }
 
@@ -38,38 +43,12 @@ export function Sidebar({ view, names, act, clockOffset }: Props) {
         </div>
       )}
 
-      <section className="panel scoreboard">
-        <div className="score-teams">
-          {TEAMS.map((t) => (
-            <div key={t} className={`score-team team-${t}`}>
-              <div className="score-head">
-                <span className="score-name">{view.teamNames[t]}</span>
-                <span className="score-value">{view.scores[t]}</span>
-              </div>
-              <ul className="score-players">
-                {view.players.filter((p) => p.team === t).map((p) => (
-                  <li key={p.id}>
-                    {p.username}
-                    {p.id === view.you && <span className="you"> (you)</span>}
-                    {!p.connected && <span className="tag warn">disconnected</span>}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-
-        <dl className="hand-facts">
-          <dt>Hand</dt>
-          <dd>#{g.handNo} · dealer {names.label(g.dealer)}</dd>
-          <dt>Trump</dt>
-          <dd>
-            {g.blindTrump && !g.trump ? 'Blind (revealed after the deal)' : trumpLabel(g.trump)}
-            {g.blindTrump && g.trump && ' (blind)'}
-          </dd>
+      <details className="panel secondary-info" open={open}>
+        <summary>Round details</summary>
+        <dl className="round-facts">
           <dt>Contract</dt>
           <dd>{line ?? 'Bidding…'}</dd>
-          <dt>Tricks</dt>
+          <dt>Tricks won</dt>
           <dd>
             {TEAMS.map((t) => `${view.teamNames[t]} ${g.tricksWon[t]}`).join(' · ')}
             {c && needed !== null && (
@@ -79,16 +58,19 @@ export function Sidebar({ view, names, act, clockOffset }: Props) {
               </div>
             )}
           </dd>
+          <dt>Round</dt>
+          <dd>#{g.roundNo} · dealer {names.label(g.dealer)}</dd>
           <dt>Room</dt>
-          <dd className={closingSoon ? 'warn-text' : ''}>{view.code} · closes in {formatDuration(left)}</dd>
+          <dd>{view.code}</dd>
+          <dt>Closes in</dt>
+          <dd className={closingSoon ? 'warn-text' : ''}>{formatDuration(left)}</dd>
         </dl>
-
-        {isHost && <button type="button" className="btn danger ghost full" onClick={endRoom}>End room</button>}
-      </section>
+        {isHost && <button type="button" className="btn danger ghost full" onClick={endGame}>End game</button>}
+      </details>
 
       {g.bids.length > 0 && (
         <section className="panel calls">
-          <h3>Calls this hand</h3>
+          <h3>Calls this round</h3>
           <ol>
             {g.bids.map((b, i) => (
               <li key={i}>

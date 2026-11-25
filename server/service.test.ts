@@ -172,13 +172,98 @@ describe.each(backends)('service on %s', (_name, makeStore) => {
     expect((await viewOf(0)).players).toHaveLength(4)
   })
 
-  it('ends the room for everyone when the host says so', async () => {
+  it('End game returns everyone to the lobby of the same room, teams kept and scores reset', async () => {
     await startedGame()
-    expect(await act(1, { type: 'endRoom' })).toMatchObject({ ok: false, code: 'NOT_HOST' })
-    const res = await act(0, { type: 'endRoom' })
-    expect(res.outcome).toMatchObject({ status: 'closed', info: { reason: 'ended', scores: { A: 0, B: 0 } } })
-    expect((await poll(3)).outcome).toMatchObject({ status: 'closed', info: { reason: 'ended' } })
-    expect(await act(3, { type: 'ready' })).toMatchObject({ ok: true, outcome: { status: 'closed' } })
+    const code = sessions[0].code
+    expect(await act(1, { type: 'endGame' })).toMatchObject({ ok: false, code: 'NOT_HOST' })
+    const res = await act(0, { type: 'endGame' })
+    expect(res.outcome).toMatchObject({ status: 'open', view: { status: 'lobby', code, lastGame: { scores: { A: 0, B: 0 } } } })
+    // Nobody is disconnected or removed: every player's token still works.
+    for (let i = 0; i < 6; i++) {
+      const v = await viewOf(i)
+      expect(v).toMatchObject({ status: 'lobby', code, scores: { A: 0, B: 0 }, history: [], game: null })
+      expect(v.players.map((p) => p.username)).toEqual(NAMES)
+      expect(v.players.find((p) => p.id === sessions[i].playerId)!.team).toBe(i % 2 === 0 ? 'A' : 'B')
+      expect(v.lastGame).toMatchObject({ teamNames: { A: 'Team A', B: 'Team B' }, scores: { A: 0, B: 0 } })
+    }
+    // Teams can still change, and the host can start the next game in the same room.
+    expect((await act(1, { type: 'joinTeam', team: null })).ok).toBe(true)
+    expect(await act(0, { type: 'start' })).toMatchObject({ ok: false, error: 'Team B needs 1 more player' })
+    expect((await act(1, { type: 'joinTeam', team: 'B' })).ok).toBe(true)
+    expect((await act(0, { type: 'start' })).ok).toBe(true)
+    expect((await viewOf(4)).game!.roundNo).toBe(1)
+  })
+
+  it('creates 4-player rooms that start with 2 per team', async () => {
+    const created = await call('create', { username: NAMES[0], playerCount: 4 })
+    expect(created.outcome).toMatchObject({ status: 'open', view: { playerCount: 4, rules: { minBid: 7, cardsPerDeal: 6 } } })
+    sessions = [created.session!]
+    for (let i = 1; i < 4; i++) sessions.push((await call('join', { code: sessions[0].code, username: NAMES[i] })).session!)
+    expect(await call('join', { code: sessions[0].code, username: NAMES[4] })).toMatchObject({ ok: false, code: 'ROOM_FULL' })
+    expect(await act(0, { type: 'start' })).toMatchObject({ ok: false, error: 'Team A needs 2 more players' })
+    for (let i = 0; i < 4; i++) await act(i, { type: 'joinTeam', team: i % 2 === 0 ? 'A' : 'B' })
+    expect((await act(0, { type: 'start' })).ok).toBe(true)
+    t += RULES.timing.dealing1Ms
+    const v = await viewOf(1)
+    expect(v.game!.myHand).toHaveLength(6)
+    expect(v.game!.handCounts).toEqual([6, 6, 6, 6])
+    expect(await call('create', { username: 'Dev', playerCount: 5 })).toMatchObject({ ok: false, code: 'BAD_MODE' })
+  })
+
+  it('makes a random move when a turn times out, and freezes the clock while paused', async () => {
+    await startedGame()
+    const v0 = await viewOf(0)
+    const first = v0.game!.currentTurn!
+    expect(v0.game!.timer).toMatchObject({ kind: 'turn', seats: [first], dueAt: t + RULES.turnTimeoutSeconds * 1000 })
+
+    // Everyone keeps polling (so nobody looks disconnected) while the clock runs out.
+    for (let waited = 0; waited < RULES.turnTimeoutSeconds * 1000; waited += 10_000) {
+      expect((await viewOf(0)).game!.bids).toEqual([])
+      await pollAll()
+      t += 10_000
+    }
+    const v1 = await viewOf(0)
+    expect(v1.game!.bids).toEqual([{ seat: first, call: 'pass' }])
+    expect(v1.game!.events.at(-2)).toMatchObject({ type: 'timeout', seats: [first], move: 'pass' })
+
+    // Seat 3's player stops polling: the game pauses, and so does the clock.
+    const second = v1.game!.currentTurn!
+    const quiet = await bySeat(3)
+    const others = sessions.map((_, i) => i).filter((i) => i !== quiet)
+    t += RULES.presenceTimeoutMs
+    await Promise.all(others.map(poll))
+    const paused = await viewOf(others[0])
+    expect(paused.game!.phase).toBe('paused')
+    expect(paused.game!.timer).toMatchObject({ dueAt: null, remainingMs: RULES.turnTimeoutSeconds * 1000 - RULES.presenceTimeoutMs })
+    t += 5 * 60_000
+    await Promise.all(others.map(poll))
+    expect((await viewOf(others[0])).game!.bids).toHaveLength(1)
+
+    await poll(quiet) // back
+    const resumed = await viewOf(0)
+    expect(resumed.game!.phase).toBe('bidding')
+    expect(resumed.game!.currentTurn).toBe(second)
+    expect(resumed.game!.timer!.dueAt).toBe(t + RULES.turnTimeoutSeconds * 1000 - RULES.presenceTimeoutMs)
+  })
+
+  it('upgrades a room saved by the previous version and keeps playing it', async () => {
+    await startedGame()
+    const code = sessions[0].code
+    const loaded = (await store.load(code))!
+    // Rewrite the stored room in the old shape ("hand" names, no mode or timer).
+    const old = JSON.parse(JSON.stringify(loaded.room))
+    for (const k of ['schema', 'playerCount', 'turnTimer', 'lastGame']) delete old[k]
+    old.game.handNo = old.game.roundNo
+    delete old.game.roundNo
+    delete old.game.players
+    expect(await store.save(old, loaded.version, Date.now() + 60_000)).toBe(true)
+
+    const v = await viewOf(2)
+    expect(v).toMatchObject({ playerCount: 6, lastGame: null, game: { roundNo: 1, phase: 'bidding' } })
+    const saved = (await store.load(code))!.room
+    expect(saved).toMatchObject({ schema: 2, playerCount: 6, game: { roundNo: 1, players: 6 } })
+    const first = v.game!.currentTurn!
+    expect((await act(await bySeat(first), { type: 'pass' })).ok).toBe(true)
   })
 
   it('closes the room with final scores once it expires', async () => {

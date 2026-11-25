@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { type PublicPlayer, type RoomView, RULES, type TeamId, canStartGame } from '../../../shared/game/index.ts'
+import { type PublicPlayer, type RoomView, RULES, type TeamId, canStartGame, modeLabel } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
 
 interface Props {
@@ -8,7 +8,8 @@ interface Props {
 }
 
 const TEAMS: TeamId[] = ['A', 'B']
-const SEAT_LABELS: Record<TeamId, number[]> = { A: [1, 3, 5], B: [2, 4, 6] }
+/** Seats are shown 1-based; Team A sits in seats 1, 3, (5) and Team B in 2, 4, (6). */
+const seatLabel = (team: TeamId, i: number) => 2 * i + (team === 'A' ? 1 : 2)
 
 export function Lobby({ view, act }: Props) {
   const isHost = view.hostId === view.you
@@ -41,9 +42,17 @@ export function Lobby({ view, act }: Props) {
           <button type="button" className="btn" onClick={copy}>{copied ? 'Copied!' : 'Copy link'}</button>
         </div>
         <div className="player-count" aria-live="polite">
-          <strong>{count} / {RULES.players}</strong> players joined
+          <div className="mode-label">{modeLabel(view.playerCount)}</div>
+          <strong>{count} / {view.playerCount}</strong> players joined
         </div>
       </section>
+
+      {view.lastGame && (
+        <section className="panel last-game" aria-label="Last game">
+          Last game: {view.lastGame.teamNames.A} {view.lastGame.scores.A} - {view.lastGame.teamNames.B} {view.lastGame.scores.B}
+          <span className="muted small"> · {view.lastGame.rounds} round{view.lastGame.rounds === 1 ? '' : 's'}</span>
+        </section>
+      )}
 
       <section className="teams">
         {TEAMS.map((team) => (
@@ -98,7 +107,8 @@ function TeamColumn({ team, view, me, isHost, act }: {
   const members = view.players.filter((p) => p.team === team)
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(view.teamNames[team])
-  const full = members.length >= RULES.teamSize
+  const teamSize = view.rules.teamSize
+  const full = members.length >= teamSize
 
   async function saveName() {
     setEditing(false)
@@ -130,14 +140,14 @@ function TeamColumn({ team, view, me, isHost, act }: {
             Rename
           </button>
         )}
-        <span className="muted small">{members.length} / {RULES.teamSize}</span>
+        <span className="muted small">{members.length} / {teamSize}</span>
       </header>
       <ol className="slots">
-        {Array.from({ length: RULES.teamSize }, (_, i) => {
+        {Array.from({ length: teamSize }, (_, i) => {
           const p = members[i]
           return (
             <li key={i} className={p ? 'slot filled' : 'slot empty'}>
-              <span className="seat-no">Seat {SEAT_LABELS[team][i]}</span>
+              <span className="seat-no">Seat {seatLabel(team, i)}</span>
               {p ? (
                 <PlayerRow player={p} view={view} isHost={isHost} act={act} index={i} teamSize={members.length} inline />
               ) : (

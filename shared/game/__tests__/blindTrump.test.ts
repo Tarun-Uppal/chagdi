@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   type GameState, type Room, advanceAuto, applyGameAction, buildRoomView, chooseBlindTrump, dealInitial,
-  dealRest, getLegalMoves, pass, placeBid, revealBlindTrump, startHand, suitOf,
+  dealRest, getLegalMoves, pass, placeBid, revealBlindTrump, startRound, suitOf,
 } from '../index.ts'
 import { playerAtSeat, seeded, startedRoom } from './helpers.ts'
 
 function forcedBid(dealer = 0): GameState {
-  let s = dealInitial(startHand(1, dealer, seeded(5)))
+  let s = dealInitial(startRound(1, dealer, seeded(5)))
   for (let i = 0; i < 5; i++) s = pass(s, s.currentTurn!)
   return placeBid(s, dealer, 5)
 }
@@ -17,14 +17,14 @@ function blindDealt(dealer = 0): GameState {
 
 describe('blind trump', () => {
   it('is offered only on the dealer\'s forced bid of 5', () => {
-    let s = dealInitial(startHand(1, 0, seeded(5)))
+    let s = dealInitial(startRound(1, 0, seeded(5)))
     s = placeBid(s, 1, 5)
     for (let i = 0; i < 5; i++) s = pass(s, s.currentTurn!)
     expect(s.phase).toBe('chooseTrump')
     expect(() => chooseBlindTrump(s, 1)).toThrow()
 
     // Dealer outbidding a real bid is not forced either.
-    let t = dealInitial(startHand(1, 0, seeded(5)))
+    let t = dealInitial(startRound(1, 0, seeded(5)))
     t = placeBid(t, 1, 5)
     for (let i = 0; i < 4; i++) t = pass(t, t.currentTurn!)
     t = placeBid(t, 0, 6)

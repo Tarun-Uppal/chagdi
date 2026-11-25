@@ -3,10 +3,11 @@
 
 import type { Card, TeamId } from './cards.ts'
 import {
-  type BidCall, type CompletedTrick, type Contract, type GameEvent, type GameState, type HandResult,
-  type Phase, type TrickPlay, getLegalMoves, highestBid, isForcedDealerTurn, totalTricks, validBidAmounts,
+  type BidCall, type CompletedTrick, type Contract, type GameEvent, type GameState, type Phase,
+  type RoundResult, type TrickPlay, getLegalMoves, highestBid, isForcedDealerTurn, totalTricks, validBidAmounts,
 } from './game.ts'
-import type { HandRecord, Room, RoomStatus } from './room.ts'
+import { type LastGame, type Room, type RoomStatus, type RoundRecord, type TurnTimer, timedSeats } from './room.ts'
+import { type ModeRules, type PlayerCount, RULES, modeRules } from './rules.ts'
 
 export interface PublicPlayer {
   id: string
@@ -16,14 +17,26 @@ export interface PublicPlayer {
   connected: boolean
 }
 
+/** The turn countdown, for every client to display. Times are server time (ms). */
+export interface TimerView {
+  kind: TurnTimer['kind']
+  /** Who the clock is running for (several seats during the full court call). */
+  seats: number[]
+  /** When it runs out; null while the game is paused. */
+  dueAt: number | null
+  /** Time left, frozen while paused. */
+  remainingMs: number | null
+  totalMs: number
+}
+
 export interface GameView {
   phase: Phase
   /** The underlying phase while paused (otherwise equals phase). */
   activePhase: Phase
-  handNo: number
+  roundNo: number
   dealer: number
   mySeat: number
-  /** My cards, in deal order (indexes 4-7 came in the second deal). */
+  /** My cards, in deal order (the first cardsPerDeal came in the first deal). */
   myHand: Card[]
   handCounts: number[]
   bids: BidCall[]
@@ -34,7 +47,7 @@ export interface GameView {
   contract: Contract | null
   trump: GameState['trump']
   blindTrump: boolean
-  /** Public once revealed: the only card of another player anyone may see in a hand. */
+  /** Public once revealed: the only card of another player anyone may see in a round. */
   blindTrumpCard: Card | null
   blindTrumpCardInHand: boolean
   fullCourtDeclines: number[]
@@ -44,9 +57,10 @@ export interface GameView {
   totalTricks: number
   tricksWon: Record<TeamId, number>
   legalMoves: Card[]
-  result: HandResult | null
+  result: RoundResult | null
   ready: number[]
   events: GameEvent[]
+  timer: TimerView | null
 }
 
 export interface RoomView {
@@ -57,21 +71,31 @@ export interface RoomView {
   expiresAt: number
   serverNow: number
   status: RoomStatus
+  playerCount: PlayerCount
+  /** The per-mode rule values (deal sizes, bids, tricks) for this room. */
+  rules: ModeRules
   teamNames: Record<TeamId, string>
   players: PublicPlayer[]
   scores: Record<TeamId, number>
-  history: HandRecord[]
+  history: RoundRecord[]
+  lastGame: LastGame | null
   game: GameView | null
 }
 
-export function buildGameView(g: GameState, mySeat: number): GameView {
+function timerView(g: GameState, t: TurnTimer | null): TimerView | null {
+  if (!t) return null
+  const totalMs = t.kind === 'autoplay' ? RULES.autoplayDelayMs : RULES.turnTimeoutSeconds * 1000
+  return { kind: t.kind, seats: timedSeats(g), dueAt: t.dueAt, remainingMs: t.remainingMs, totalMs }
+}
+
+export function buildGameView(g: GameState, mySeat: number, timer: TurnTimer | null = null): GameView {
   const active = g.phase === 'paused' ? g.pausedPhase ?? g.phase : g.phase
   const unpaused: GameState = { ...g, phase: active }
   const bidding = active === 'bidding' && g.currentTurn === mySeat
   return {
     phase: g.phase,
     activePhase: active,
-    handNo: g.handNo,
+    roundNo: g.roundNo,
     dealer: g.dealer,
     mySeat,
     myHand: g.hands[mySeat].slice(),
@@ -96,6 +120,7 @@ export function buildGameView(g: GameState, mySeat: number): GameView {
     result: g.result,
     ready: g.ready,
     events: g.events.slice(-40),
+    timer: timerView(g, timer),
   }
 }
 
@@ -109,10 +134,13 @@ export function buildRoomView(room: Room, playerId: string, now: number): RoomVi
     expiresAt: room.expiresAt,
     serverNow: now,
     status: room.status,
+    playerCount: room.playerCount,
+    rules: modeRules(room.playerCount),
     teamNames: room.teamNames,
     players: room.players.map(({ id, username, team, seat, connected }) => ({ id, username, team, seat, connected })),
     scores: room.scores,
     history: room.history,
-    game: room.game && me?.seat != null ? buildGameView(room.game, me.seat) : null,
+    lastGame: room.lastGame,
+    game: room.game && me?.seat != null ? buildGameView(room.game, me.seat, room.turnTimer) : null,
   }
 }

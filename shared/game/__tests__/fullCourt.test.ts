@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   type Card, type GameState, type Room, SUITS, applyGameAction, callFullCourt, chooseTrump, createDeck, dealInitial,
-  dealRest, declineFullCourt, getLegalMoves, pass, placeBid, playCard, rankValue, startHand,
+  dealRest, declineFullCourt, getLegalMoves, pass, placeBid, playCard, rankValue, startRound,
 } from '../index.ts'
 import { seeded, setHands, startedRoom } from './helpers.ts'
 
 // Dealer is seat 5. Seat 1 (Team B) wins the bidding with 6 and picks Hearts.
 function afterSecondDeal(): GameState {
-  let s = dealInitial(startHand(1, 5, seeded(8)))
+  let s = dealInitial(startRound(1, 5, seeded(8)))
   s = pass(s, 0)
   s = placeBid(s, 1, 6)
   for (let i = 0; i < 4; i++) s = pass(s, s.currentTurn!)
@@ -28,7 +28,7 @@ function roomAt(game: GameState): Room {
   return { ...startedRoom(), game } // seat i is player p{i}
 }
 
-function playOutHand(room: Room): Room {
+function playOutRound(room: Room): Room {
   while (room.game!.phase === 'playing') {
     const g = room.game!
     const seat = g.currentTurn!
@@ -88,7 +88,7 @@ describe('full court call', () => {
     let s = setHands(afterSecondDeal(), seatZeroHoldsTopCards())
     s = callFullCourt(s, 0)
     s = chooseTrump(s, 0, 'none')
-    const room = playOutHand(roomAt(s))
+    const room = playOutRound(roomAt(s))
     const g = room.game!
     expect(g.tricks).toHaveLength(8)
     expect(g.tricks.every((t) => t.winner === 0)).toBe(true)
@@ -102,9 +102,9 @@ describe('full court call', () => {
     let s = setHands(afterSecondDeal(), seatZeroHoldsTopCards())
     s = callFullCourt(s, 1) // Team B calls, but seat 0 (Team A) holds every Ace
     s = chooseTrump(s, 1, 'none')
-    const room = playOutHand(roomAt(s))
+    const room = playOutRound(roomAt(s))
     const g = room.game!
-    expect(g.phase).toBe('handOver')
+    expect(g.phase).toBe('roundOver')
     expect(g.tricks).toHaveLength(1)
     expect(g.tricks[0].winner).toBe(0)
     expect(g.result).toMatchObject({ contractType: 'fullCourt', team: 'B', made: false, points: -40 })
@@ -114,7 +114,7 @@ describe('full court call', () => {
   it('works with a trump suit too', () => {
     let s = setHands(afterSecondDeal(), seatZeroHoldsTopCards())
     s = chooseTrump(callFullCourt(s, 0), 0, SUITS[0])
-    const room = playOutHand(roomAt(s))
+    const room = playOutRound(roomAt(s))
     expect(room.game!.result).toMatchObject({ trump: 'S', made: true, points: 20 })
   })
 })

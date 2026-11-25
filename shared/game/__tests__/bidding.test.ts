@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  type GameState, RULES, callHalfCourt, chooseTrump, dealInitial, dealRest, isForcedDealerTurn, pass,
-  placeBid, startHand, validBidAmounts,
+  type GameState, MODES, callHalfCourt, chooseTrump, dealInitial, dealRest, isForcedDealerTurn, pass,
+  placeBid, startRound, validBidAmounts,
 } from '../index.ts'
 import { seeded } from './helpers.ts'
 
 function bidding(dealer = 0): GameState {
-  return dealInitial(startHand(1, dealer, seeded(dealer + 11)))
+  return dealInitial(startRound(1, dealer, seeded(dealer + 11)))
 }
 
 function passAll(s: GameState, count: number): GameState {
@@ -16,7 +16,7 @@ function passAll(s: GameState, count: number): GameState {
 
 describe('first deal', () => {
   it('deals 4 cards to each player from a 48-card deck with no 2s', () => {
-    const start = startHand(1, 0, seeded(1))
+    const start = startRound(1, 0, seeded(1))
     expect(start.deck).toHaveLength(48)
     expect(start.deck.some((c) => c[0] === '2')).toBe(false)
     const s = dealInitial(start)
@@ -137,7 +137,7 @@ describe('trump for a number bid', () => {
     s = chooseTrump(s, 1, 'S')
     expect(s.phase).toBe('dealing2')
     s = dealRest(s)
-    for (const hand of s.hands) expect(hand).toHaveLength(RULES.tricksPerHand)
+    for (const hand of s.hands) expect(hand).toHaveLength(MODES[6].tricksPerRound)
     expect(s.deck).toHaveLength(0)
     expect(new Set(s.hands.flat()).size).toBe(48)
     expect(s.phase).toBe('fullCourtCall')

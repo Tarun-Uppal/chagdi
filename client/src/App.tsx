@@ -10,6 +10,9 @@ export function App() {
 
   let screen
   if (room.closed) screen = <FinalScores info={room.closed} onDone={room.dismissClosed} />
+  else if (room.gameOver && view) {
+    screen = <FinalScores info={room.gameOver} title="The host ended the game" doneLabel="Back to lobby" onDone={room.dismissGameOver} />
+  }
   else if (room.restoring && !view) screen = <main className="loading muted">Rejoining your room…</main>
   else if (!view) screen = <Home notice={room.notice} onEnter={room.enter} />
   else if (view.status === 'lobby') screen = <Lobby view={view} act={room.act} />

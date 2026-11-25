@@ -1,5 +1,6 @@
 export * from './cards.ts'
 export * from './game.ts'
+export * from './migrate.ts'
 export * from './room.ts'
 export * from './rules.ts'
 export * from './view.ts'

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   type Card, type GameState, chooseTrump, dealInitial, dealRest, declineFullCourt, getLegalMoves, pass,
-  placeBid, playCard, resolveTrick, startHand,
+  placeBid, playCard, resolveTrick, startRound,
 } from '../index.ts'
 import { seeded, setHands } from './helpers.ts'
 
@@ -43,7 +43,7 @@ const HANDS: Card[][] = [
 ]
 
 function normalPlay(): GameState {
-  let s = dealInitial(startHand(1, 5, seeded(2)))
+  let s = dealInitial(startRound(1, 5, seeded(2)))
   s = placeBid(s, 0, 5)
   for (let i = 0; i < 5; i++) s = pass(s, s.currentTurn!)
   s = chooseTrump(s, 0, 'H')
@@ -103,7 +103,7 @@ describe('trick play', () => {
   it('plays all 8 tricks of a number bid', () => {
     let s = normalPlay()
     while (s.phase === 'playing') s = playCard(s, s.currentTurn!, getLegalMoves(s, s.currentTurn!)[0])
-    expect(s.phase).toBe('handOver')
+    expect(s.phase).toBe('roundOver')
     expect(s.tricks).toHaveLength(8)
     expect(s.tricksWon.A + s.tricksWon.B).toBe(8)
     for (const hand of s.hands) expect(hand).toEqual([])
