@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { type PublicPlayer, type RoomView, RULES, type TeamId, canStartGame, modeLabel } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
+import { TimerSettings } from './TimerSettings.tsx'
 
 interface Props {
   view: RoomView
@@ -71,6 +72,10 @@ export function Lobby({ view, act }: Props) {
             ))}
           </ul>
         )}
+      </section>
+
+      <section className="panel lobby-settings" aria-label="Game settings">
+        <TimerSettings view={view} act={act} note={view.hostId === view.you ? 'Off by default. When on, a player who runs out of time gets a random legal move.' : undefined} />
       </section>
 
       <section className="panel lobby-foot">

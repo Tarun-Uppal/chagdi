@@ -1,7 +1,7 @@
 // HTTP API contract shared by client and server. Every endpoint is a POST
 // with a JSON body to /api/<name>.
 
-import type { GameAction, PlayerCount, RoomView, RoundRecord, TeamId } from './game/index.ts'
+import type { GameAction, PlayerCount, RoomSettings, RoomView, RoundRecord, ScoreReset, TeamId } from './game/index.ts'
 
 export type LobbyAction =
   | { type: 'joinTeam'; team: TeamId | null }
@@ -13,6 +13,10 @@ export type LobbyAction =
   | { type: 'start' }
   /** The host ends the current game: final scores for all, then everyone is back in this room's lobby. */
   | { type: 'endGame' }
+  /** Host only, in the lobby or mid-game (applies from the next turn). */
+  | { type: 'updateSettings'; settings: Partial<RoomSettings> }
+  /** Host only, during a game: both scores back to 0, history kept with a marker. */
+  | { type: 'resetScore' }
 
 export type ClientAction = LobbyAction | GameAction
 
@@ -25,6 +29,7 @@ export interface RoomClosed {
   teamNames: Record<TeamId, string>
   scores: Record<TeamId, number>
   history: RoundRecord[]
+  scoreResets: ScoreReset[]
   players: { username: string; team: TeamId | null; seat: number | null }[]
 }
 

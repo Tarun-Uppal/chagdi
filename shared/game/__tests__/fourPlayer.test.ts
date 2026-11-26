@@ -156,7 +156,8 @@ describe('4-player mode: half court and full court', () => {
   const spades = createDeck().filter((c) => suitOf(c) === 'S')
   const rest = createDeck().filter((c) => suitOf(c) !== 'S')
 
-  it('half court is played over the 6 cards of the first deal, and made by winning all 6', () => {
+  it('half court is played by the declarer alone over the 6 cards of the first deal', () => {
+    // Seat 0 declares and holds the six top spades; seat 2 (teammate) sits out.
     const hands: Card[][] = [spades.slice(0, 6), rest.slice(0, 6), rest.slice(6, 12), rest.slice(12, 18)]
     let s = setHands(bidding(3), hands)
     s = chooseTrump(callHalfCourt(s, 0), 0, 'none')
@@ -164,8 +165,9 @@ describe('4-player mode: half court and full court', () => {
     const room = playOut(roomAt(s))
     const g = room.game!
     expect(g.tricks).toHaveLength(6)
+    expect(g.tricks.every((t) => t.plays.length === 3 && t.winner === 0)).toBe(true)
     expect(g.result).toMatchObject({ contractType: 'halfCourt', made: true, points: 10, tricksWon: { A: 6, B: 0 } })
-    for (const hand of g.hands) expect(hand).toEqual([])
+    expect(g.hands[2]).toHaveLength(6) // the teammate never played
   })
 
   it('half court fails on the first trick lost', () => {

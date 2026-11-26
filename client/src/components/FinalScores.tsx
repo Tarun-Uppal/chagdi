@@ -31,7 +31,7 @@ export function FinalScores({ info, title, doneLabel = 'Back to home', onDone }:
       {info.history.length > 0 && (
         <section className="panel history">
           <h3>Score history</h3>
-          <HistoryTable history={info.history} teamNames={teamNames} name={name} />
+          <HistoryTable history={info.history} scoreResets={info.scoreResets ?? []} teamNames={teamNames} name={name} />
         </section>
       )}
     </main>

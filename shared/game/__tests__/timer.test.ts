@@ -8,9 +8,12 @@ import { playerAtSeat, seeded, seatsOf, startedRoom } from './helpers.ts'
 const TURN_MS = RULES.turnTimeoutSeconds * 1000
 const DEALT_AT = RULES.timing.dealing1Ms
 
-/** A started 6-player room, dealt and waiting on the first bidder at t = DEALT_AT. */
+/** These tests are about the timer, so the host has turned it on (it is off by default). */
+const timerOn = (room: Room): Room => ({ ...room, settings: { turnTimerEnabled: true, turnTimeoutSeconds: 30 } })
+
+/** A started 6-player room with the timer on, dealt and waiting on the first bidder at t = DEALT_AT. */
 function biddingRoom(seed = 7): Room {
-  const room = runDueSteps(runDueSteps(startedRoom(seeded(seed)), 0), DEALT_AT)
+  const room = runDueSteps(runDueSteps(timerOn(startedRoom(seeded(seed))), 0), DEALT_AT)
   expect(room.game!.phase).toBe('bidding')
   return room
 }
@@ -237,7 +240,7 @@ function playingWith(hands: Card[][], extra: Partial<GameState> = {}): Room {
     currentTurn: 0,
     ...extra,
   }
-  return { ...startedRoom(), game, autoDueAt: null, turnTimer: null }
+  return { ...timerOn(startedRoom()), game, autoDueAt: null, turnTimer: null }
 }
 
 const HANDS: Card[][] = [

@@ -1,6 +1,7 @@
 import { FinalScores } from './components/FinalScores.tsx'
 import { Home } from './components/Home.tsx'
 import { Lobby } from './components/Lobby.tsx'
+import { Notices } from './components/Notices.tsx'
 import { Table } from './components/Table.tsx'
 import { useRoom } from './useRoom.ts'
 
@@ -24,6 +25,7 @@ export function App() {
     <>
       {!room.connected && view && <div className="conn-banner" role="status">Connection lost. Reconnecting…</div>}
       {screen}
+      {view && <Notices code={view.code} notices={view.notices} />}
       {room.error && <div className="toast" role="alert">{room.error}</div>}
     </>
   )

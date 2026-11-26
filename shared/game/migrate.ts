@@ -6,9 +6,14 @@
 //   the 'handOver' phase (and pausedPhase) → 'roundOver', and 'handOver' events → 'roundOver'
 // - rooms gained playerCount (old rooms are all 6-player), turnTimer and lastGame
 // - game state gained players; results and history records gained endedEarly
+//
+// Schema 2 → 3:
+// - rooms gained settings (turn timer off, 30 s), scoreResets and notices
+// - the turn timer gained totalMs and an 'untimed' kind; any stored timer is
+//   dropped so the current decision gets a fresh one under the new settings
 
 import type { Room } from './room.ts'
-import { ROOM_SCHEMA } from './room.ts'
+import { ROOM_SCHEMA, defaultSettings } from './room.ts'
 
 type Loose = Record<string, unknown> & { [k: string]: any } // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -29,6 +34,12 @@ export function migrateRoom(stored: Room): Room {
     roundNo: rec.roundNo ?? handNo,
     endedEarly: rec.endedEarly ?? false,
   }))
+
+  // Schema 3
+  r.settings ??= defaultSettings()
+  r.scoreResets ??= []
+  r.notices ??= []
+  if ((raw.schema ?? 1) < 3) r.turnTimer = null
 
   if (r.game) {
     const { handNo, ...g } = r.game as Loose

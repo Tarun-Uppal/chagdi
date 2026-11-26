@@ -194,6 +194,30 @@ describe.each(backends)('service on %s', (_name, makeStore) => {
     expect((await viewOf(4)).game!.roundNo).toBe(1)
   })
 
+  it('only the host can change the turn timer or reset the score, and everyone sees it', async () => {
+    await fullRoom()
+    expect((await viewOf(3)).settings).toEqual({ turnTimerEnabled: false, turnTimeoutSeconds: 30 })
+    expect(await act(2, { type: 'updateSettings', settings: { turnTimerEnabled: true } })).toMatchObject({ ok: false, code: 'NOT_HOST' })
+    expect(await act(0, { type: 'updateSettings', settings: { turnTimeoutSeconds: 20 } })).toMatchObject({ ok: false })
+    expect((await act(0, { type: 'updateSettings', settings: { turnTimerEnabled: true, turnTimeoutSeconds: 60 } })).ok).toBe(true)
+    const lobbyView = await viewOf(3)
+    expect(lobbyView.settings).toEqual({ turnTimerEnabled: true, turnTimeoutSeconds: 60 })
+    expect(lobbyView.notices.at(-1)).toMatchObject({ type: 'timer', byName: NAMES[0], enabled: true, seconds: 60 })
+
+    for (let i = 0; i < 6; i++) await act(i, { type: 'joinTeam', team: i % 2 === 0 ? 'A' : 'B' })
+    expect(await act(0, { type: 'resetScore' })).toMatchObject({ ok: false }) // no game yet
+    expect((await act(0, { type: 'start' })).ok).toBe(true)
+    expect(await act(4, { type: 'resetScore' })).toMatchObject({ ok: false, code: 'NOT_HOST' })
+    expect((await act(0, { type: 'resetScore' })).ok).toBe(true)
+    const v = await viewOf(5)
+    expect(v.scores).toEqual({ A: 0, B: 0 })
+    expect(v.scoreResets).toEqual([expect.objectContaining({ afterRounds: 0, byName: NAMES[0] })])
+    expect(v.notices.at(-1)).toMatchObject({ type: 'scoreReset', byName: NAMES[0] })
+    // Mid-game timer changes are host-only too.
+    expect(await act(1, { type: 'updateSettings', settings: { turnTimerEnabled: false } })).toMatchObject({ ok: false, code: 'NOT_HOST' })
+    expect((await act(0, { type: 'updateSettings', settings: { turnTimerEnabled: false } })).ok).toBe(true)
+  })
+
   it('creates 4-player rooms that start with 2 per team', async () => {
     const created = await call('create', { username: NAMES[0], playerCount: 4 })
     expect(created.outcome).toMatchObject({ status: 'open', view: { playerCount: 4, rules: { minBid: 7, cardsPerDeal: 6 } } })
@@ -211,7 +235,12 @@ describe.each(backends)('service on %s', (_name, makeStore) => {
   })
 
   it('makes a random move when a turn times out, and freezes the clock while paused', async () => {
-    await startedGame()
+    await fullRoom()
+    expect((await act(0, { type: 'updateSettings', settings: { turnTimerEnabled: true } })).ok).toBe(true)
+    for (let i = 0; i < 6; i++) await act(i, { type: 'joinTeam', team: i % 2 === 0 ? 'A' : 'B' })
+    expect((await act(0, { type: 'start' })).ok).toBe(true)
+    t += RULES.timing.dealing1Ms
+    await pollAll()
     const v0 = await viewOf(0)
     const first = v0.game!.currentTurn!
     expect(v0.game!.timer).toMatchObject({ kind: 'turn', seats: [first], dueAt: t + RULES.turnTimeoutSeconds * 1000 })
@@ -261,7 +290,10 @@ describe.each(backends)('service on %s', (_name, makeStore) => {
     const v = await viewOf(2)
     expect(v).toMatchObject({ playerCount: 6, lastGame: null, game: { roundNo: 1, phase: 'bidding' } })
     const saved = (await store.load(code))!.room
-    expect(saved).toMatchObject({ schema: 2, playerCount: 6, game: { roundNo: 1, players: 6 } })
+    expect(saved).toMatchObject({
+      schema: 3, playerCount: 6, settings: { turnTimerEnabled: false, turnTimeoutSeconds: 30 }, scoreResets: [], notices: [],
+      game: { roundNo: 1, players: 6 },
+    })
     const first = v.game!.currentTurn!
     expect((await act(await bySeat(first), { type: 'pass' })).ok).toBe(true)
   })

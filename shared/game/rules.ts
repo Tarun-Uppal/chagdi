@@ -69,8 +69,14 @@ export const RULES = {
     halfCourt: { made: 10, failed: -20 },
     fullCourt: { made: 20, failed: -40 },
   },
-  /** How long a player has for each decision before the server makes a random legal move. */
+  /**
+   * Default length of the turn timer. The timer itself is a room setting that
+   * the host turns on (it is off by default) and sets to one of turnTimeoutOptions.
+   */
   turnTimeoutSeconds: 30,
+  turnTimeoutOptions: [15, 30, 60, 90],
+  /** Room notices (timer changes, score resets) kept for clients to announce. */
+  noticesKept: 20,
   /** When a player has exactly one legal card, the server plays it after this pause. */
   autoplayDelayMs: 1000,
   /** After a disconnect pause, the player whose turn it is gets at least this long. */

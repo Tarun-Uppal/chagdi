@@ -10,7 +10,7 @@ import {
 import { type ContractType, type PlayerCount, RULES, isPlayerCount, modeRules } from './rules.ts'
 
 /** Bumped whenever the stored Room shape changes; see migrate.ts. */
-export const ROOM_SCHEMA = 2
+export const ROOM_SCHEMA = 3
 
 export interface Player {
   id: string
@@ -49,6 +49,28 @@ export interface LastGame {
   endedAt: number
 }
 
+/** Room settings the host can change in the lobby or during a game. */
+export interface RoomSettings {
+  /** Off by default: with it off, nobody is ever moved for on a timeout. */
+  turnTimerEnabled: boolean
+  /** One of RULES.turnTimeoutOptions. */
+  turnTimeoutSeconds: number
+}
+
+/** A point in the round history where the host set both scores back to 0. */
+export interface ScoreReset {
+  /** How many rounds had been recorded when the reset happened (the marker goes after them). */
+  afterRounds: number
+  byName: string
+  at: number
+}
+
+/** Something the host did that every client announces once. */
+export type RoomNotice = { id: number; at: number; byName: string } & (
+  | { type: 'timer'; enabled: boolean; seconds: number; wasEnabled: boolean }
+  | { type: 'scoreReset' }
+)
+
 /**
  * The clock on the current decision. `key` identifies the decision (whose
  * turn, which trick, ...), so the timer restarts whenever the game moves on.
@@ -56,10 +78,16 @@ export interface LastGame {
  */
 export interface TurnTimer {
   key: string
-  /** 'autoplay': the player has exactly one legal card, played after a short pause. */
-  kind: 'turn' | 'autoplay'
+  /**
+   * 'turn': a timed decision. 'autoplay': the player has exactly one legal
+   * card, played after a short pause. 'untimed': the turn timer was off when
+   * this decision began, so nothing happens however long it takes.
+   */
+  kind: 'turn' | 'autoplay' | 'untimed'
   dueAt: number | null
   remainingMs: number | null
+  /** The full length of this clock, for clients to draw progress. */
+  totalMs: number
 }
 
 export type RoomStatus = 'lobby' | 'playing' | 'closed'
@@ -82,6 +110,11 @@ export interface Room {
   /** When the next server-driven step (a deal or the blind trump pick) is due. */
   autoDueAt: number | null
   turnTimer: TurnTimer | null
+  settings: RoomSettings
+  /** Score resets in the current game, shown as markers in the round history. */
+  scoreResets: ScoreReset[]
+  /** The latest host announcements, newest last. */
+  notices: RoomNotice[]
   lastGame: LastGame | null
   closedReason: 'ended' | 'expired' | null
 }
@@ -141,6 +174,18 @@ function isNameTaken(room: Room, name: string, exceptId?: string): boolean {
 
 // ---------------------------------------------------------------- lobby
 
+export const defaultSettings = (): RoomSettings => ({
+  turnTimerEnabled: false,
+  turnTimeoutSeconds: RULES.turnTimeoutSeconds,
+})
+
+function addNotice(r: Room, notice: DistributiveOmit<RoomNotice, 'id'>) {
+  const id = (r.notices.at(-1)?.id ?? 0) + 1
+  r.notices = [...r.notices, { ...notice, id } as RoomNotice].slice(-RULES.noticesKept)
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+
 export function createRoom(
   code: string,
   host: Pick<Player, 'id' | 'token' | 'username'>,
@@ -163,6 +208,9 @@ export function createRoom(
     game: null,
     autoDueAt: null,
     turnTimer: null,
+    settings: defaultSettings(),
+    scoreResets: [],
+    notices: [],
     lastGame: null,
     closedReason: null,
   }
@@ -288,6 +336,7 @@ export function startGame(room: Room, actorId: string, rng: Rng = Math.random): 
   r.status = 'playing'
   r.scores = { A: 0, B: 0 }
   r.history = []
+  r.scoreResets = []
   const dealer = Math.floor(rng() * r.playerCount)
   r.game = startRound(1, dealer, rng, r.playerCount)
   r.autoDueAt = null
@@ -311,8 +360,54 @@ export function endGame(room: Room, actorId: string, now: number): Room {
   r.turnTimer = null
   r.scores = { A: 0, B: 0 }
   r.history = []
+  r.scoreResets = []
   // Players stay sorted by seat, so each team keeps its seat order for the next game.
   r.players = r.players.map((p) => ({ ...p, seat: null }))
+  return r
+}
+
+// ---------------------------------------------------------------- host settings
+
+/**
+ * The host turns the turn timer on or off, or changes its length. Allowed in
+ * the lobby and during a game; a change made mid-game applies from the next
+ * turn, because the current turn keeps the clock it started with.
+ */
+export function updateSettings(room: Room, actorId: string, patch: Partial<RoomSettings>, now: number): Room {
+  requireHost(room, actorId)
+  if (room.status === 'closed') fail('This room has closed', 'CLOSED')
+  const next = { ...room.settings }
+  if (patch.turnTimerEnabled !== undefined) {
+    if (typeof patch.turnTimerEnabled !== 'boolean') fail('Turn the timer on or off')
+    next.turnTimerEnabled = patch.turnTimerEnabled
+  }
+  if (patch.turnTimeoutSeconds !== undefined) {
+    if (!(RULES.turnTimeoutOptions as readonly number[]).includes(patch.turnTimeoutSeconds)) {
+      fail(`The turn timer can be ${RULES.turnTimeoutOptions.join(', ')} seconds`)
+    }
+    next.turnTimeoutSeconds = patch.turnTimeoutSeconds
+  }
+  const before = room.settings
+  if (next.turnTimerEnabled === before.turnTimerEnabled && next.turnTimeoutSeconds === before.turnTimeoutSeconds) return room
+  const r = clone(room)
+  r.settings = next
+  addNotice(r, { type: 'timer', at: now, byName: findPlayer(r, actorId).username, enabled: next.turnTimerEnabled, seconds: next.turnTimeoutSeconds, wasEnabled: before.turnTimerEnabled })
+  return r
+}
+
+/**
+ * The host sets both team scores back to 0 during a game. The round history
+ * is kept, with a marker where the reset happened; a round in progress
+ * carries on and is scored onto the fresh totals.
+ */
+export function resetScore(room: Room, actorId: string, now: number): Room {
+  requireHost(room, actorId)
+  if (room.status !== 'playing') fail('There is no game score to reset')
+  const r = clone(room)
+  const byName = findPlayer(r, actorId).username
+  r.scores = { A: 0, B: 0 }
+  r.scoreResets.push({ afterRounds: r.history.length, byName, at: now })
+  addNotice(r, { type: 'scoreReset', at: now, byName })
   return r
 }
 
@@ -470,16 +565,25 @@ export function onlyLegalCard(game: GameState): Card | null {
   return legal.length === 1 ? legal[0] : null
 }
 
+/** A new clock for the decision `key`, following the room's timer setting at this moment. */
+function newTimer(room: Room, g: GameState, key: string, now: number): TurnTimer {
+  if (onlyLegalCard(g) !== null) {
+    // Autoplay works whether or not the turn timer is on.
+    return { key, kind: 'autoplay', dueAt: now + RULES.autoplayDelayMs, remainingMs: null, totalMs: RULES.autoplayDelayMs }
+  }
+  const totalMs = room.settings.turnTimeoutSeconds * 1000
+  if (!room.settings.turnTimerEnabled) return { key, kind: 'untimed', dueAt: null, remainingMs: null, totalMs }
+  return { key, kind: 'turn', dueAt: now + totalMs, remainingMs: null, totalMs }
+}
+
 function scheduleTurn(room: Room, now: number): TurnTimer | null {
   const g = room.game
   const key = room.status === 'playing' && g ? turnKey(g) : null
   if (!g || key === null) return null
   let t = room.turnTimer
-  if (!t || t.key !== key) {
-    const kind = onlyLegalCard(g) !== null ? 'autoplay' : 'turn'
-    const ms = kind === 'autoplay' ? RULES.autoplayDelayMs : RULES.turnTimeoutSeconds * 1000
-    t = { key, kind, dueAt: now + ms, remainingMs: null }
-  }
+  // A settings change never touches the current decision's clock: only a new decision gets a new one.
+  if (!t || t.key !== key) t = newTimer(room, g, key, now)
+  if (t.kind === 'untimed') return t
   const paused = g.phase === 'paused'
   if (paused && t.dueAt !== null) {
     t = { ...t, dueAt: null, remainingMs: Math.max(0, t.dueAt - now) }
@@ -491,7 +595,8 @@ function scheduleTurn(room: Room, now: number): TurnTimer | null {
 }
 
 const sameTimer = (a: TurnTimer | null, b: TurnTimer | null) =>
-  a === b || (a !== null && b !== null && a.key === b.key && a.kind === b.kind && a.dueAt === b.dueAt && a.remainingMs === b.remainingMs)
+  a === b || (a !== null && b !== null && a.key === b.key && a.kind === b.kind && a.dueAt === b.dueAt &&
+    a.remainingMs === b.remainingMs && a.totalMs === b.totalMs)
 
 /**
  * Sets or clears autoDueAt (deals, blind trump) and the turn timer to match
@@ -516,7 +621,7 @@ function pick<T>(items: readonly T[], rng: Rng): T {
  * - any trump choice: a random suit
  * - full court call: "No full court" for everyone who hasn't answered
  */
-export function timeoutMove(g: GameState, kind: TurnTimer['kind'], rng: Rng = Math.random): GameState {
+export function timeoutMove(g: GameState, kind: 'turn' | 'autoplay', rng: Rng = Math.random): GameState {
   switch (g.phase) {
     case 'playing':
     case 'halfCourtPlay': {
@@ -560,7 +665,7 @@ export function runDueSteps(room: Room, now: number, rng: Rng = Math.random): Ro
   for (let guard = 0; guard < 100; guard++) {
     if (r.autoDueAt !== null && r.autoDueAt <= now) {
       r = scheduleAuto({ ...advanceAuto(r, rng), autoDueAt: null }, now)
-    } else if (r.game && r.turnTimer?.dueAt != null && r.turnTimer.dueAt <= now) {
+    } else if (r.game && r.turnTimer && r.turnTimer.kind !== 'untimed' && r.turnTimer.dueAt !== null && r.turnTimer.dueAt <= now) {
       const next = commit(r, timeoutMove(r.game, r.turnTimer.kind, rng), rng)
       r = scheduleAuto({ ...next, turnTimer: null }, now)
     } else {

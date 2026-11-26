@@ -65,6 +65,7 @@ export function useRoom(): RoomState {
         teamNames: next.lastGame.teamNames,
         scores: next.lastGame.scores,
         history: prev.history,
+        scoreResets: prev.scoreResets,
         players: prev.players.map((p) => ({ username: p.username, team: p.team, seat: p.seat })),
       })
     }

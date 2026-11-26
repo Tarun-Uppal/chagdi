@@ -4,10 +4,14 @@
 import type { Card, TeamId } from './cards.ts'
 import {
   type BidCall, type CompletedTrick, type Contract, type GameEvent, type GameState, type Phase,
-  type RoundResult, type TrickPlay, getLegalMoves, highestBid, isForcedDealerTurn, totalTricks, validBidAmounts,
+  type RoundResult, type TrickPlay, getLegalMoves, highestBid, isForcedDealerTurn, sittingOut, totalTricks,
+  validBidAmounts,
 } from './game.ts'
-import { type LastGame, type Room, type RoomStatus, type RoundRecord, type TurnTimer, timedSeats } from './room.ts'
-import { type ModeRules, type PlayerCount, RULES, modeRules } from './rules.ts'
+import {
+  type LastGame, type Room, type RoomNotice, type RoomSettings, type RoomStatus, type RoundRecord, type ScoreReset,
+  type TurnTimer, timedSeats,
+} from './room.ts'
+import { type ModeRules, type PlayerCount, modeRules } from './rules.ts'
 
 export interface PublicPlayer {
   id: string
@@ -57,6 +61,8 @@ export interface GameView {
   totalTricks: number
   tricksWon: Record<TeamId, number>
   legalMoves: Card[]
+  /** The declarer's teammates during a half court: they play no cards this round. */
+  sittingOut: number[]
   result: RoundResult | null
   ready: number[]
   events: GameEvent[]
@@ -78,14 +84,16 @@ export interface RoomView {
   players: PublicPlayer[]
   scores: Record<TeamId, number>
   history: RoundRecord[]
+  scoreResets: ScoreReset[]
+  settings: RoomSettings
+  notices: RoomNotice[]
   lastGame: LastGame | null
   game: GameView | null
 }
 
 function timerView(g: GameState, t: TurnTimer | null): TimerView | null {
   if (!t) return null
-  const totalMs = t.kind === 'autoplay' ? RULES.autoplayDelayMs : RULES.turnTimeoutSeconds * 1000
-  return { kind: t.kind, seats: timedSeats(g), dueAt: t.dueAt, remainingMs: t.remainingMs, totalMs }
+  return { kind: t.kind, seats: timedSeats(g), dueAt: t.dueAt, remainingMs: t.remainingMs, totalMs: t.totalMs }
 }
 
 export function buildGameView(g: GameState, mySeat: number, timer: TurnTimer | null = null): GameView {
@@ -117,6 +125,7 @@ export function buildGameView(g: GameState, mySeat: number, timer: TurnTimer | n
     totalTricks: totalTricks(g),
     tricksWon: g.tricksWon,
     legalMoves: g.phase === 'paused' ? [] : getLegalMoves(g, mySeat),
+    sittingOut: sittingOut(g),
     result: g.result,
     ready: g.ready,
     events: g.events.slice(-40),
@@ -140,6 +149,9 @@ export function buildRoomView(room: Room, playerId: string, now: number): RoomVi
     players: room.players.map(({ id, username, team, seat, connected }) => ({ id, username, team, seat, connected })),
     scores: room.scores,
     history: room.history,
+    scoreResets: room.scoreResets,
+    settings: room.settings,
+    notices: room.notices,
     lastGame: room.lastGame,
     game: room.game && me?.seat != null ? buildGameView(room.game, me.seat, room.turnTimer) : null,
   }

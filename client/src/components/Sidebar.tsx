@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { type RoomView, RULES, type TeamId, otherTeam } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
 import { bidCallText, contractLine } from '../game.ts'
-import { type Names, formatDuration } from '../names.ts'
+import { type Names, formatDuration, timerLabel } from '../names.ts'
 import { useNow } from '../useRoom.ts'
 import { HistoryTable } from './HistoryTable.tsx'
 
@@ -58,6 +58,8 @@ export function Sidebar({ view, names, act, clockOffset }: Props) {
               </div>
             )}
           </dd>
+          <dt>Timer</dt>
+          <dd>{timerLabel(view.settings)}</dd>
           <dt>Round</dt>
           <dd>#{g.roundNo} · dealer {names.label(g.dealer)}</dd>
           <dt>Room</dt>
@@ -92,7 +94,7 @@ export function Sidebar({ view, names, act, clockOffset }: Props) {
 
       <section className="panel history">
         <h3>Score history</h3>
-        <HistoryTable history={view.history} teamNames={view.teamNames} name={names.label} />
+        <HistoryTable history={view.history} scoreResets={view.scoreResets} teamNames={view.teamNames} name={names.label} />
       </section>
     </aside>
   )

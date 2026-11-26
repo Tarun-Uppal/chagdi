@@ -1,5 +1,6 @@
 import {
-  type Card, type ContractType, type RoundRecord, type PublicPlayer, type RoomView, type TeamId, type Trump,
+  type Card, type ContractType, type RoundRecord, type PublicPlayer, type RoomNotice, type RoomSettings, type RoomView,
+  type TeamId, type Trump,
   SUIT_SYMBOLS, rankLabel, suitOf, trumpName,
 } from '../../shared/game/index.ts'
 
@@ -57,6 +58,18 @@ export function recordTrump(h: RoundRecord): string {
 export function isRed(card: Card): boolean {
   const s = suitOf(card)
   return s === 'H' || s === 'D'
+}
+
+/** What every client announces for a host action, e.g. "Tarun turned the turn timer on (30s)". */
+export function noticeText(n: RoomNotice): string {
+  if (n.type === 'scoreReset') return `${n.byName} reset the score`
+  if (!n.enabled) return `${n.byName} turned the turn timer off`
+  if (!n.wasEnabled) return `${n.byName} turned the turn timer on (${n.seconds}s)`
+  return `${n.byName} set the turn timer to ${n.seconds}s`
+}
+
+export function timerLabel(s: RoomSettings): string {
+  return s.turnTimerEnabled ? `${s.turnTimeoutSeconds}s` : 'Off'
 }
 
 export function formatDuration(ms: number): string {

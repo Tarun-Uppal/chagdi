@@ -407,6 +407,32 @@ export function declineFullCourt(state: GameState, seat: number): GameState {
 
 // ---------------------------------------------------------------- trick play
 
+/**
+ * The seats that play cards this round. In a half court the declarer plays
+ * alone for their team: their teammates sit out, and each trick is the
+ * declarer plus every opponent. Everyone plays in every other contract.
+ */
+export function playingSeats(s: Pick<GameState, 'players' | 'contract'>): number[] {
+  const all = Array.from({ length: s.players }, (_, seat) => seat)
+  const c = s.contract
+  if (c?.type !== 'halfCourt') return all
+  return all.filter((seat) => seat === c.declarer || teamOfSeat(seat) !== c.team)
+}
+
+/** The declarer's teammates during a half court; empty otherwise. */
+export function sittingOut(s: Pick<GameState, 'players' | 'contract'>): number[] {
+  const playing = playingSeats(s)
+  return Array.from({ length: s.players }, (_, seat) => seat).filter((seat) => !playing.includes(seat))
+}
+
+/** The next seat clockwise that plays cards this round. */
+function nextPlayingSeat(s: GameState, seat: number): number {
+  const playing = playingSeats(s)
+  let next = nextSeat(s, seat)
+  while (!playing.includes(next)) next = nextSeat(s, next)
+  return next
+}
+
 export function getLegalMoves(s: GameState, seat: number): Card[] {
   if ((s.phase !== 'playing' && s.phase !== 'halfCourtPlay') || s.currentTurn !== seat) return []
   const hand = s.hands[seat]
@@ -438,14 +464,15 @@ export function bidDefeated(s: GameState): boolean {
 /** `auto` marks a card the server played for the player (only legal card, or time ran out). */
 export function playCard(state: GameState, seat: number, card: Card, auto?: AutoReason): GameState {
   requirePhase(state, 'playing', 'halfCourtPlay')
+  if (!playingSeats(state).includes(seat)) fail('Your teammate is playing this half court alone')
   requireTurn(state, seat)
   if (!state.hands[seat].includes(card)) fail("That card isn't in your hand")
   if (!getLegalMoves(state, seat).includes(card)) fail('You must follow the suit led')
   const s = clone(state)
   s.hands[seat] = s.hands[seat].filter((c) => c !== card)
   s.trick.push(auto ? { seat, card, auto } : { seat, card })
-  if (s.trick.length < s.players) {
-    s.currentTurn = nextSeat(s, seat)
+  if (s.trick.length < playingSeats(s).length) {
+    s.currentTurn = nextPlayingSeat(s, seat)
     return s
   }
   const winner = resolveTrick(s.trick, s.trump)
@@ -454,7 +481,8 @@ export function playCard(state: GameState, seat: number, card: Card, auto?: Auto
   emit(s, { type: 'trick', winner, plays: s.trick })
   s.trick = []
   const contract = s.contract!
-  // Half court and full court fail on the first trick lost.
+  // Half court and full court fail on the first trick lost. (In a half court
+  // only the declarer plays for their team, so they must win every trick.)
   const lostAllOrNothing = contract.type !== 'bid' && teamOfSeat(winner) !== contract.team
   if (lostAllOrNothing || s.tricks.length === totalTricks(s)) return finishRound(s, false)
   if (bidDefeated(s)) return finishRound(s, true)

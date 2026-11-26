@@ -86,7 +86,7 @@ export function ActionPanel({ view, names, act }: Props) {
     const half = phase === 'halfCourtTrump'
     return (
       <section className="action-panel">
-        <h4>{half ? `Half court: your team must win all ${m.halfCourtTricks} tricks.` : `Full court: your team must win all ${m.fullCourtTricks} tricks.`} Choose trump.</h4>
+        <h4>{half ? `Half court: you play alone for your team and must win all ${m.halfCourtTricks} tricks yourself.` : `Full court: your team must win all ${m.fullCourtTricks} tricks.`} Choose trump.</h4>
         <TrumpPicker
           options={[...SUITS, 'none']}
           initial={half ? undefined : g.trump ?? undefined}

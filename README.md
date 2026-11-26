@@ -65,7 +65,7 @@ Without Docker: `npm ci && npm run build && PORT=3001 DB_PATH=/var/lib/chagdi/ch
 
 On Windows, `npm start` won't work as written because it sets `NODE_ENV` inline. Use WSL or Docker.
 
-Game constants live in one place, [shared/game/rules.ts](shared/game/rules.ts). `MODES` holds the values that differ between the 6- and 4-player games (deal sizes, tricks per round, min/max/forced bid, half and full court tricks), and every rule function reads from it. `RULES` holds everything shared: the scores, the turn timeout (`turnTimeoutSeconds`, default 30), the autoplay delay, the 48-hour room lifetime, the poll interval and presence timeout, and the deal animation pauses.
+Game constants live in one place, [shared/game/rules.ts](shared/game/rules.ts). `MODES` holds the values that differ between the 6- and 4-player games (deal sizes, tricks per round, min/max/forced bid, half and full court tricks), and every rule function reads from it. `RULES` holds everything shared: the scores, the turn timer's default length (`turnTimeoutSeconds`, 30) and the lengths the host can pick (`turnTimeoutOptions`), the autoplay delay, the 48-hour room lifetime, the poll interval and presence timeout, and the deal animation pauses.
 
 ## How it works
 
@@ -95,10 +95,11 @@ client/src/         React UI (useRoom.ts does the polling)
 - **Simultaneous requests.** Serverless instances share no memory, so every change is a compare-and-set on the room's version number: in Redis, inside a Lua script; in SQLite, an `UPDATE … WHERE version = ?`. If two players call Full court at the same moment, one save wins. The other request reloads, finds full court already called, and the rules reject it. A test fires four calls at once against both stores and checks that exactly one is accepted.
 - **Presence and pausing.** Every poll records "seen at" for that player. A player who hasn't polled for 20 seconds shows as "(disconnected)" and the game pauses. Their next poll, after a refresh or a fresh visit with the token saved in localStorage, puts them back in the same seat and resumes the game.
 - **No timers.** Serverless functions can't run background timers, so the server records when the next automatic step is due: each deal, the blind-trump pick, the current turn's timeout, or an autoplay. The first request after that moment performs the step. Clients poll every second, so the steps happen on time (within about a second). Clients only display the countdown; the server decides when time is up.
-- **Turn timer.** The room stores a timer keyed to the decision the table is waiting on (whose turn, which trick, which bid). Any move changes the key, which restarts the clock. While the game is paused for a disconnect, the timer stores the time left instead of a deadline. On resume the player gets that time back, and always at least 5 seconds.
-- **Stored data.** Each room records a `schema` number. When a room saved by an older version is loaded, [migrate.ts](shared/game/migrate.ts) upgrades it and the next save stores the new shape. Schema 2 renamed hands to rounds and added the player count, the turn timer and the last game's score.
+- **Turn timer.** The room stores a timer keyed to the decision the table is waiting on (whose turn, which trick, which bid). Any move changes the key, which starts a new clock under the room's current timer setting. With the timer off, the clock is "untimed" and never fires. A settings change never touches the current key's clock, which is why changes apply from the next turn. While the game is paused for a disconnect, the timer stores the time left instead of a deadline. On resume the player gets that time back, and always at least 5 seconds.
+- **Stored data.** Each room records a `schema` number. When a room saved by an older version is loaded, [migrate.ts](shared/game/migrate.ts) upgrades it and the next save stores the new shape. Schema 2 renamed hands to rounds and added the player count, the turn timer and the last game's score. Schema 3 added the host settings (timer off by default for existing rooms too), score-reset markers and host announcements.
 - **Expiry.** Rooms close 48 hours after creation. The next request after that shows everyone the final team scores. Room keys expire in Redis 10 minutes after closing (or 48 h 10 min after creation if nobody returns), so no cleanup job is needed. The self-hosted SQLite server purges expired rooms every 15 minutes. Every client counts down the time left and shows a warning during the last hour. The 48-hour expiry is the only way a room is deleted.
 - **End game.** The host's **End game** button shows everyone the final team scores and then returns all players to the lobby of the same room. Nobody is disconnected. Names and teams are kept (players can still switch), scores and round history reset, and the lobby shows the previous result ("Last game: Team A 25 - Team B 10") until the next game is ended.
+- **Host settings.** The host is the room's admin, and the server rejects host actions from anyone else. In the lobby the host sets the **Turn timer** (on or off, 15/30/60/90 seconds). During a game, the gear icon in the turn banner opens the same timer controls and **Reset score**. Every player gets a short announcement, such as "Tarun turned the turn timer on (30s)" or "Tarun reset the score", and the current setting shows as "Timer: Off" / "Timer: 30s" under Round details.
 - **Randomness.** The server shuffles the deck, picks the first dealer and makes the blind trump pick with `crypto.randomInt`.
 
 ### Testing the Redis store locally
@@ -165,10 +166,13 @@ If a number bid wins, the highest bidder chooses trump (one of the 4 suits) and 
 
 ### Half court
 - The declarer chooses a trump suit or **no trump**.
-- The declarer's team must win **all 4 / 6 tricks** using only the cards each player already holds. There is no second deal.
+- **The declarer plays alone for their team.** Their teammates sit out and play no cards this round. Each trick is the declarer plus every player on the opposing team: **4 cards a trick with 6 players, 3 with 4 players**.
+- Turn order still goes clockwise, skipping the declarer's teammates.
+- The declarer must personally win **all 4 / 6 tricks**, using only the cards from the first deal. There is no second deal.
 - The declarer leads the first trick, and the winner of each trick leads the next.
-- If the opposing team wins any trick, the half court fails immediately and the round ends.
+- If an opponent wins any trick, the half court fails immediately and the round ends.
 - Scoring: **+10** to the declarer's team if made, **-20** if failed.
+- Full court is different: the whole team plays.
 
 ### 3. Second deal (number bids only)
 Each player gets their remaining 4 / 6 cards, for 8 / 12 each. With blind trump, the random trump card is revealed now.
@@ -191,14 +195,20 @@ After the second deal and before any card is played, every player sees **Full co
 **Early end.** In a number-bid round, the round ends as soon as the non-bidding team has won enough tricks that the bid can no longer be made: when the non-bidding team's tricks reach *tricks per round + 1 - bid* (6 players: 9 - bid; 4 players: 13 - bid). The bid is scored as failed, and the round summary gives the reason, for example "Team B won 4 tricks - Team A's bid of 5 can no longer be made".
 
 ### Turn timer
-- Each decision has a **30-second** limit (`turnTimeoutSeconds` in `rules.ts`). Everyone sees the countdown on the active player's seat and in the turn banner.
-- When time runs out, the server makes a random legal move for that player and tells the table, for example "Time's up - a random card was played for Tarun":
+- The timer is **off by default**. The host can turn it on and choose **15, 30, 60 or 90 seconds** per decision (default 30), in the lobby or from the gear menu during a game. A change made mid-game takes effect from the next turn.
+- With the timer off there is no countdown and nobody is ever moved for. Autoplay (below) still works.
+- With the timer on, everyone sees the countdown on the active player's seat and in the turn banner. When time runs out, the server makes a random legal move for that player and tells the table, for example "Time's up - a random card was played for Tarun":
   - **Card play:** a random legal card.
   - **Bidding:** Pass. On the forced dealer bid: the minimum bid with blind trump.
   - **Trump choice** (bidder, half court or full court declarer): a random suit.
   - **Full court call:** "No full court" for everyone who hasn't answered. The whole table shares one clock for this call.
 - The timer pauses while the game is paused for a disconnected player.
 - **Autoplay:** if you have exactly one legal card, it is played for you after about a second, marked "Auto-played (only legal card)". This includes the last card of each round.
+
+### Resetting the score
+- During a game the host can choose **Reset score** from the gear menu, after confirming "Reset both team scores to 0? This can't be undone."
+- Both team scores go to 0 immediately. The round history is kept, with a marker row "Score reset by Tarun". Running totals restart from 0 after it.
+- A round in progress carries on normally, and its result is added to the fresh scores.
 
 ### Scoring
 

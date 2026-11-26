@@ -2,13 +2,16 @@ import { randomInt, randomUUID } from 'node:crypto'
 import {
   type GameAction, GameError, type Rng, type Room, RULES, addPlayer, applyGameAction, buildRoomView, closeRoom,
   createRoom, endGame, isPlayerCount, joinTeam, migrateRoom, movePlayer, removePlayer, renameTeam, reorderPlayer,
-  runDueSteps, scheduleAuto, setConnected, startGame,
+  resetScore, runDueSteps, scheduleAuto, setConnected, startGame, updateSettings,
 } from '../shared/game/index.ts'
 import type { ApiRequests, ApiResponses, ClientAction, LobbyAction, Outcome, RoomClosed, Session } from '../shared/protocol.ts'
 import type { LoadedRoom, RoomStore } from './store.ts'
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-const LOBBY_ACTIONS = new Set<string>(['joinTeam', 'movePlayer', 'reorder', 'renameTeam', 'remove', 'leave', 'start', 'endGame'])
+/** Room-level actions (lobby and host controls); everything else is a game move. */
+const LOBBY_ACTIONS = new Set<string>([
+  'joinTeam', 'movePlayer', 'reorder', 'renameTeam', 'remove', 'leave', 'start', 'endGame', 'updateSettings', 'resetScore',
+])
 const MAX_ATTEMPTS = 8
 
 const RNG_RANGE = 2 ** 47
@@ -27,6 +30,7 @@ export function closedInfo(room: Room): RoomClosed {
     teamNames: room.teamNames,
     scores: room.scores,
     history: room.history,
+    scoreResets: room.scoreResets,
     players: room.players.map((p) => ({ username: p.username, team: p.team, seat: p.seat })),
   }
 }
@@ -119,6 +123,11 @@ export function createService({ store, now = Date.now, rng = secureRng }: Servic
       case 'endGame':
         if (room.hostId !== playerId) throw new GameError('Only the host can end the game', 'NOT_HOST')
         return endGame(room, playerId, t)
+      case 'updateSettings': {
+        const s = action.settings ?? {}
+        return updateSettings(room, playerId, { turnTimerEnabled: s.turnTimerEnabled, turnTimeoutSeconds: s.turnTimeoutSeconds }, t)
+      }
+      case 'resetScore': return resetScore(room, playerId, t)
     }
   }
 
