@@ -15,9 +15,11 @@ export function RoundSummary({ view, names, act }: Props) {
   const r = g.result!
   const iAmReady = g.ready.includes(g.mySeat)
   const forced = g.contract?.forced ?? false
-  const target = r.contractType === 'bid'
-    ? `${r.bid} of ${m.tricksPerRound} tricks`
-    : `all ${r.contractType === 'halfCourt' ? m.halfCourtTricks : m.fullCourtTricks} tricks`
+  const target = r.cardPoints && r.target !== null
+    ? `${r.target} of 28 points${r.kq ? ` (K-Q by ${names.name(r.kq.seat)})` : ''}`
+    : r.contractType === 'bid'
+      ? `${r.bid} of ${m.tricksPerRound} tricks`
+      : `all ${r.contractType === 'halfCourt' ? m.halfCourtTricks : m.fullCourtTricks} tricks${r.cardPoints ? ' (playing alone)' : ''}`
   const early = earlyEndReason(r, names.team)
   const seats = Array.from({ length: view.playerCount }, (_, s) => s)
 
@@ -41,6 +43,12 @@ export function RoundSummary({ view, names, act }: Props) {
           <dd>{target}</dd>
           <dt>Trump</dt>
           <dd>{trumpLabel(r.trump)}{r.blindTrumpCard && ` (blind, from ${shortCard(r.blindTrumpCard)})`}</dd>
+          {r.cardPoints && (
+            <>
+              <dt>Card points</dt>
+              <dd>{names.team('A')} {r.cardPoints.A} · {names.team('B')} {r.cardPoints.B}</dd>
+            </>
+          )}
           <dt>Tricks won</dt>
           <dd>
             {names.team('A')} {r.tricksWon.A} · {names.team('B')} {r.tricksWon.B}

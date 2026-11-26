@@ -12,6 +12,11 @@
 // - the turn timer gained totalMs and an 'untimed' kind; any stored timer is
 //   dropped so the current decision gets a fresh one under the new settings
 
+// Schema 3 → 4:
+// - rooms and game states gained variant ('chagdi' for every older room)
+// - game states gained the 28 fields (hidden trump, card points, target, K-Q);
+//   results and history records gained cardPoints, target and kq (null)
+
 import type { Room } from './room.ts'
 import { ROOM_SCHEMA, defaultSettings } from './room.ts'
 
@@ -41,13 +46,30 @@ export function migrateRoom(stored: Room): Room {
   r.notices ??= []
   if ((raw.schema ?? 1) < 3) r.turnTimer = null
 
+  // Schema 4
+  r.variant ??= 'chagdi'
+  r.history = (r.history as Loose[]).map((rec) => ({ cardPoints: null, target: null, kq: null, ...rec }))
+
   if (r.game) {
     const { handNo, ...g } = r.game as Loose
     g.roundNo ??= handNo
     g.players ??= r.playerCount
     g.phase = renamePhase(g.phase)
     g.pausedPhase = renamePhase(g.pausedPhase ?? null)
-    if (g.result) g.result.endedEarly ??= false
+    if (g.result) {
+      g.result.endedEarly ??= false
+      g.result.cardPoints ??= null
+      g.result.target ??= null
+      g.result.kq ??= null
+    }
+    g.variant ??= r.variant
+    g.hiddenTrump ??= null
+    g.trumpRevealed ??= false
+    g.mustTrump ??= null
+    g.cardPoints ??= { A: 0, B: 0 }
+    g.target ??= null
+    g.kqDeclared ??= false
+    g.kq ??= null
     g.events = ((g.events ?? []) as Loose[]).map((e) =>
       e.type === 'handOver' ? { ...e, type: 'roundOver', endedEarly: false } : e)
     r.game = g

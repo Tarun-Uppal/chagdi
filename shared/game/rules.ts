@@ -62,8 +62,51 @@ export function modeLabel(players: PlayerCount): string {
   return `${players} players (${team} vs ${team})`
 }
 
+/** The game a room plays: Chagdi (6 or 4 players) or 28 (always 4 players). */
+export type Variant = 'chagdi' | 'twentyEight'
+export const VARIANTS: readonly Variant[] = ['chagdi', 'twentyEight']
+
+export function isVariant(value: unknown): value is Variant {
+  return value === 'chagdi' || value === 'twentyEight'
+}
+
+/**
+ * 28: four players in two teams, a 32-card deck (7 up to Ace), card points
+ * worth 28 in total. Bids are a points target; scores are game points.
+ */
+export const TWENTY_EIGHT = {
+  mode: {
+    players: 4,
+    teamSize: 2,
+    cardsPerDeal: 4,
+    cardsPerPlayer: 8,
+    tricksPerRound: 8,
+    minBid: 16,
+    maxBid: 28,
+    forcedBid: 16,
+    halfCourtTricks: 4,
+    fullCourtTricks: 8,
+  } satisfies ModeRules as ModeRules,
+  /** All the card points in the deck; also the full court target. */
+  totalPoints: 28,
+  /** A K-Q declaration moves the target by this much (down for the bidding team, up for the other). */
+  kqAdjust: 4,
+  /** The adjusted target always stays within this range. */
+  targetRange: { min: 16, max: 28 },
+  scores: {
+    bid: { made: 1, failed: -1 },
+    halfCourt: { made: 2, failed: -2 },
+    fullCourt: { made: 4, failed: -4 },
+  },
+} as const
+
+export function variantLabel(variant: Variant, players: PlayerCount): string {
+  return variant === 'twentyEight' ? '28 (2 vs 2)' : `Chagdi: ${modeLabel(players)}`
+}
+
 export const RULES = {
   defaultPlayers: 6 as PlayerCount,
+  defaultVariant: 'chagdi' as Variant,
   scores: {
     bid: { made: 5, failed: -10 },
     halfCourt: { made: 10, failed: -20 },

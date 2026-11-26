@@ -1,7 +1,9 @@
 // HTTP API contract shared by client and server. Every endpoint is a POST
 // with a JSON body to /api/<name>.
 
-import type { GameAction, PlayerCount, RoomSettings, RoomView, RoundRecord, ScoreReset, TeamId } from './game/index.ts'
+import type {
+  GameAction, PlayerCount, RoomSettings, RoomView, RoundRecord, ScoreReset, TeamId, Variant,
+} from './game/index.ts'
 
 export type LobbyAction =
   | { type: 'joinTeam'; team: TeamId | null }
@@ -41,7 +43,8 @@ export type Outcome =
   | { status: 'left' }
 
 export interface ApiRequests {
-  create: { username: string; playerCount?: PlayerCount }
+  /** 28 is always 4 players; playerCount only matters for Chagdi. */
+  create: { username: string; playerCount?: PlayerCount; variant?: Variant }
   join: { code: string; username: string }
   poll: { code: string; token: string }
   action: { code: string; token: string; action: ClientAction }

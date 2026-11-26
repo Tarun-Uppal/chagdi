@@ -51,13 +51,28 @@ export function Sidebar({ view, names, act, clockOffset }: Props) {
           <dt>Tricks won</dt>
           <dd>
             {TEAMS.map((t) => `${view.teamNames[t]} ${g.tricksWon[t]}`).join(' · ')}
-            {c && needed !== null && (
+            {c && needed !== null && !g.twentyEight && (
               <div className="muted small">
                 {view.teamNames[c.team]} needs {c.type === 'bid' ? needed : `all ${needed}`}
                 {c.type !== 'bid' && `; ${view.teamNames[otherTeam(c.team)]} must win none`}
               </div>
             )}
           </dd>
+          {g.twentyEight && (
+            <>
+              <dt>Card points</dt>
+              <dd>{TEAMS.map((t) => `${view.teamNames[t]} ${g.twentyEight!.cardPoints[t]}`).join(' · ')}</dd>
+              {g.twentyEight.target !== null && (
+                <>
+                  <dt>Target</dt>
+                  <dd>
+                    {g.twentyEight.target} points
+                    {g.twentyEight.kq && <span className="muted small"> (K-Q by {names.name(g.twentyEight.kq.seat)})</span>}
+                  </dd>
+                </>
+              )}
+            </>
+          )}
           <dt>Timer</dt>
           <dd>{timerLabel(view.settings)}</dd>
           <dt>Round</dt>

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
-import { RULES, type RoomView } from '../shared/game/index.ts'
+import { RULES, type RoomView, suitOf } from '../shared/game/index.ts'
 import type { ApiName, ClientAction, Outcome, Session } from '../shared/protocol.ts'
 import { handleApi } from './api.ts'
 import { RedisStore, tcpEval, upstashEval } from './redisStore.ts'
@@ -218,6 +218,33 @@ describe.each(backends)('service on %s', (_name, makeStore) => {
     expect((await act(0, { type: 'updateSettings', settings: { turnTimerEnabled: false } })).ok).toBe(true)
   })
 
+  it('plays 28: a 4-player room whose hidden trump never reaches the other players', async () => {
+    const created = await call('create', { username: NAMES[0], variant: 'twentyEight', playerCount: 6 })
+    expect(created.outcome).toMatchObject({ view: { variant: 'twentyEight', playerCount: 4, rules: { minBid: 16, maxBid: 28 } } })
+    sessions = [created.session!]
+    for (let i = 1; i < 4; i++) sessions.push((await call('join', { code: sessions[0].code, username: NAMES[i] })).session!)
+    for (let i = 0; i < 4; i++) await act(i, { type: 'joinTeam', team: i % 2 === 0 ? 'A' : 'B' })
+    expect((await act(0, { type: 'start' })).ok).toBe(true)
+    t += RULES.timing.dealing1Ms
+    const v = await viewOf(0)
+    expect(v.game!.myHand).toHaveLength(4)
+    const bidder = await bySeat(v.game!.currentTurn!)
+    expect((await act(bidder, { type: 'bid', amount: 17 })).ok).toBe(true)
+    for (let k = 1; k <= 3; k++) expect((await act(await bySeat((v.game!.currentTurn! + k) % 4), { type: 'pass' })).ok).toBe(true)
+    const mine = (await viewOf(bidder)).game!
+    const card = mine.myHand[0]
+    expect(await act((bidder + 1) % 4, { type: 'chooseTrump', trump: suitOf(card), card })).toMatchObject({ ok: false })
+    expect((await act(bidder, { type: 'chooseTrump', trump: suitOf(card), card })).ok).toBe(true)
+    t += RULES.timing.dealing2Ms
+    for (let i = 0; i < 4; i++) {
+      const view = await viewOf(i)
+      expect(view.game!.trump).toBeNull()
+      expect(view.game!.twentyEight!.trumpHidden).toBe(true)
+      if (i === bidder) expect(view.game!.twentyEight!.myHiddenTrump).toMatchObject({ card })
+      else expect(JSON.stringify(view)).not.toContain(`"${card}"`)
+    }
+  })
+
   it('creates 4-player rooms that start with 2 per team', async () => {
     const created = await call('create', { username: NAMES[0], playerCount: 4 })
     expect(created.outcome).toMatchObject({ status: 'open', view: { playerCount: 4, rules: { minBid: 7, cardsPerDeal: 6 } } })
@@ -291,7 +318,7 @@ describe.each(backends)('service on %s', (_name, makeStore) => {
     expect(v).toMatchObject({ playerCount: 6, lastGame: null, game: { roundNo: 1, phase: 'bidding' } })
     const saved = (await store.load(code))!.room
     expect(saved).toMatchObject({
-      schema: 3, playerCount: 6, settings: { turnTimerEnabled: false, turnTimeoutSeconds: 30 }, scoreResets: [], notices: [],
+      schema: 4, playerCount: 6, variant: 'chagdi', settings: { turnTimerEnabled: false, turnTimeoutSeconds: 30 }, scoreResets: [], notices: [],
       game: { roundNo: 1, players: 6 },
     })
     const first = v.game!.currentTurn!

@@ -1,4 +1,4 @@
-import type { PlayerCount } from '../../shared/game/index.ts'
+import type { PlayerCount, Variant } from '../../shared/game/index.ts'
 import type { ApiName, ApiRequests, ApiResponses, ApiResult, ClientAction, Session } from '../../shared/protocol.ts'
 
 const TIMEOUT_MS = 10_000
@@ -20,7 +20,7 @@ async function call<N extends ApiName>(name: N, body: ApiRequests[N]): Promise<A
 }
 
 export const api = {
-  create: (username: string, playerCount: PlayerCount) => call('create', { username, playerCount }),
+  create: (username: string, playerCount: PlayerCount, variant: Variant) => call('create', { username, playerCount, variant }),
   join: (code: string, username: string) => call('join', { code, username }),
   poll: (s: Session) => call('poll', { code: s.code, token: s.token }),
   act: (s: Session, action: ClientAction) => call('action', { code: s.code, token: s.token, action }),

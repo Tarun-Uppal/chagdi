@@ -1,6 +1,6 @@
 # Chagdi
 
-An online multiplayer version of the card game **Chagdi** for six players (two teams of three) or four players (two teams of two). No bots.
+An online multiplayer version of the card game **Chagdi** for six players (two teams of three) or four players (two teams of two), plus the related game **28** for four players. No bots.
 
 - **Client:** React 19 + Vite + TypeScript (`client/`)
 - **Server:** four small JSON endpoints (`/api/create`, `/api/join`, `/api/poll`, `/api/action`). They run as Vercel serverless functions (`api/`), or inside a plain Node server for local development and self-hosting (`server/index.ts`). The server holds the authoritative game state.
@@ -78,6 +78,7 @@ server/
   sqliteStore.ts    SQLite store for local and self-hosted use
   index.ts          self-hosted Express server
 shared/game/        pure rules: cards, round state machine, rooms/lobby, per-player views
+  twentyEight.ts    28's 32-card deck, ranking and card points (its round flow is in game.ts)
   rules.ts          every tunable number; MODES has the per-player-count values
   game.ts           startRound, dealInitial, placeBid, callHalfCourt, pass, chooseTrump,
                     chooseBlindTrump, dealRest, revealBlindTrump, callFullCourt,
@@ -96,7 +97,7 @@ client/src/         React UI (useRoom.ts does the polling)
 - **Presence and pausing.** Every poll records "seen at" for that player. A player who hasn't polled for 20 seconds shows as "(disconnected)" and the game pauses. Their next poll, after a refresh or a fresh visit with the token saved in localStorage, puts them back in the same seat and resumes the game.
 - **No timers.** Serverless functions can't run background timers, so the server records when the next automatic step is due: each deal, the blind-trump pick, the current turn's timeout, or an autoplay. The first request after that moment performs the step. Clients poll every second, so the steps happen on time (within about a second). Clients only display the countdown; the server decides when time is up.
 - **Turn timer.** The room stores a timer keyed to the decision the table is waiting on (whose turn, which trick, which bid). Any move changes the key, which starts a new clock under the room's current timer setting. With the timer off, the clock is "untimed" and never fires. A settings change never touches the current key's clock, which is why changes apply from the next turn. While the game is paused for a disconnect, the timer stores the time left instead of a deadline. On resume the player gets that time back, and always at least 5 seconds.
-- **Stored data.** Each room records a `schema` number. When a room saved by an older version is loaded, [migrate.ts](shared/game/migrate.ts) upgrades it and the next save stores the new shape. Schema 2 renamed hands to rounds and added the player count, the turn timer and the last game's score. Schema 3 added the host settings (timer off by default for existing rooms too), score-reset markers and host announcements.
+- **Stored data.** Each room records a `schema` number. When a room saved by an older version is loaded, [migrate.ts](shared/game/migrate.ts) upgrades it and the next save stores the new shape. Schema 2 renamed hands to rounds and added the player count, the turn timer and the last game's score. Schema 4 added the game variant (every older room is Chagdi) and 28's round fields. Schema 3 added the host settings (timer off by default for existing rooms too), score-reset markers and host announcements.
 - **Expiry.** Rooms close 48 hours after creation. The next request after that shows everyone the final team scores. Room keys expire in Redis 10 minutes after closing (or 48 h 10 min after creation if nobody returns), so no cleanup job is needed. The self-hosted SQLite server purges expired rooms every 15 minutes. Every client counts down the time left and shows a warning during the last hour. The 48-hour expiry is the only way a room is deleted.
 - **End game.** The host's **End game** button shows everyone the final team scores and then returns all players to the lobby of the same room. Nobody is disconnected. Names and teams are kept (players can still switch), scores and round history reset, and the lobby shows the previous result ("Last game: Team A 25 - Team B 10") until the next game is ended.
 - **Host settings.** The host is the room's admin, and the server rejects host actions from anyone else. In the lobby the host sets the **Turn timer** (on or off, 15/30/60/90 seconds). During a game, the gear icon in the turn banner opens the same timer controls and **Reset score**. Every player gets a short announcement, such as "Tarun turned the turn timer on (30s)" or "Tarun reset the score", and the current setting shows as "Timer: Off" / "Timer: 30s" under Round details.
@@ -223,3 +224,56 @@ Scoring is the same with 4 and 6 players.
 - A number bid is made when the bidding team wins at least as many tricks as it bid.
 - The forced dealer bid scores like any number bid, with either chosen or blind trump.
 - Only the team holding the contract scores. The other team's score never changes in that round.
+
+---
+
+## Rules of 28
+
+When creating a room the host can pick **28 (2 vs 2)** instead of Chagdi. It uses the same lobby, seating (partners opposite: Team A in seats 1 and 3), turn timer, host settings, pause and End game as Chagdi. The values below live in `TWENTY_EIGHT` in [rules.ts](shared/game/rules.ts).
+
+### Cards and points
+- 32 cards: 7 up to Ace in each suit.
+- Rank, high to low: **J 9 A 10 K Q 8 7**.
+- Card points: **J 3, 9 2, A 1, 10 1**, all others 0, so **28** points in the deck.
+
+### Deal and bidding
+- 4 cards each, then bidding, then 4 more each (8 in all).
+- Bidding starts left of the dealer and goes clockwise. On your turn: **bid** 16-28 points (higher than the current bid), call **Half court**, or **pass**. Bidding continues until the three players after the highest bid have all passed, so a player who passed earlier may bid again.
+- If the first three players pass, the dealer must bid 16 (or call Half court), and that ends the bidding.
+
+### Hidden trump
+- The winning bidder chooses trump in secret, before the second deal: they place a card of the trump suit **face down** (it leaves their hand), or choose **no trump** (no card).
+- While trump is hidden, a player who **can't follow the suit led** may **ask for trump**. It is then shown to everyone, the face-down card goes back to its owner, and the player who asked must play a trump if they have one. They may also just play any card without asking.
+- A trump-suit card played **before** the reveal does not count as a trump. After the reveal, trumps beat the suit led.
+- If the bidder has only the face-down card left, it is revealed and played automatically.
+- Trump can change only when someone calls Full court (below).
+
+### No trump: a temporary trump each trick
+With no trump, the **first card of each trick sets a temporary trump**: no other suit can win that trick, and the highest card of that suit (by 28 ranking) wins. The winner leads the next trick, and their first card sets the next temporary trump. Follow-suit rules still apply.
+
+### Half court (±2)
+- Called instead of a bid; it ends the bidding. The caller's partner **sits out** for the whole round and can make no moves.
+- The caller picks a hidden trump from their own **4 cards**, or no trump. There is no second deal: the other 16 cards are never dealt.
+- **3 players, 4 tricks, 12 cards.** The caller leads, the winner of each trick leads the next, and the caller must win **all 4** tricks personally. It fails as soon as an opponent wins a trick.
+- **+2** if made, **-2** if not. The other team's score never changes.
+
+### Full court (±4)
+- After the second deal, before any card is played, any player may call Full court (first call wins; everyone else answers No full court).
+- All four play all 8 tricks. The caller's team must collect **all 28 points**; the target is always 28. It fails as soon as the other team takes any points (a trick with no points in it doesn't count).
+- The caller may **keep** the hidden trump (still hidden, still the bidder's card), or choose a new hidden trump: another face-down card from their own hand, or no trump. The old face-down card goes back to its owner.
+- **+4** if made, **-4** if not. The original bid is not scored.
+
+### K-Q (once per round)
+- In a normal bid, a player holding both the **King and Queen of trump** may show them together once trump has been revealed and their team has won at least one trick.
+- The bidding team declaring lowers its target by **4**; the other team declaring raises it by **4**. The target stays within **16-28**.
+- Only **one** K-Q declaration per round, by anyone. Not available in half court or full court.
+
+### Scoring
+
+| Mode | Active players | Cards used | Tricks | Objective | Score |
+|---|---:|---:|---:|---|---:|
+| Normal 28 | 4 | 32 | 8 | Reach the bid in card points | ±1 |
+| Half court | 3 | 12 | 4 | Win all 4 tricks | ±2 |
+| Full court | 4 | 32 | 8 | Collect all 28 points | ±4 |
+
+Only the contract team's score changes.

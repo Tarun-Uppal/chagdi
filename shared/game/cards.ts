@@ -76,9 +76,9 @@ export function shuffle<T>(items: readonly T[], rng: Rng = Math.random): T[] {
 }
 
 /** Sort for display: grouped by suit, high to low within a suit. */
-export function sortHand(cards: readonly Card[]): Card[] {
+export function sortHand(cards: readonly Card[], rank: (card: Card) => number = rankValue): Card[] {
   return cards.slice().sort((a, b) =>
-    SUITS.indexOf(suitOf(a)) - SUITS.indexOf(suitOf(b)) || rankValue(b) - rankValue(a))
+    SUITS.indexOf(suitOf(a)) - SUITS.indexOf(suitOf(b)) || rank(b) - rank(a))
 }
 
 export function teamOfSeat(seat: number): TeamId {

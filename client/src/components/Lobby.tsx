@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { type PublicPlayer, type RoomView, RULES, type TeamId, canStartGame, modeLabel } from '../../../shared/game/index.ts'
+import { type PublicPlayer, type RoomView, RULES, type TeamId, canStartGame, variantLabel } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
 import { TimerSettings } from './TimerSettings.tsx'
 
@@ -43,7 +43,7 @@ export function Lobby({ view, act }: Props) {
           <button type="button" className="btn" onClick={copy}>{copied ? 'Copied!' : 'Copy link'}</button>
         </div>
         <div className="player-count" aria-live="polite">
-          <div className="mode-label">{modeLabel(view.playerCount)}</div>
+          <div className="mode-label">{variantLabel(view.variant, view.playerCount)}</div>
           <strong>{count} / {view.playerCount}</strong> players joined
         </div>
       </section>

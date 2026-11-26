@@ -1,6 +1,7 @@
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  type Card, type GameEvent, type RoomView, type TeamId, cardName, sortHand, suitOf, teamOfSeat, trumpName,
+  type Card, type GameEvent, type RoomView, type TeamId, cardName, rankValue, rankValue28, sortHand, suitOf, teamOfSeat,
+  trumpName,
 } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
 import { activeSeat, bidCallText, contractLine, secondsLeft, turnBanner } from '../game.ts'
@@ -73,7 +74,7 @@ export function Table({ view, act, clockOffset }: Props) {
 
   const legal = new Set(g.legalMoves)
   const myTurnToPlay = legal.size > 0
-  const hand = sortHand(g.myHand)
+  const hand = sortHand(g.myHand, g.variant === 'twentyEight' ? rankValue28 : rankValue)
   const [pending, setPending] = useState<Card | null>(null)
 
   async function play(card: Card) {
@@ -266,6 +267,9 @@ function Seat({ seat, view, names, pos, top, active, secondsLeft, sittingOut }: 
         <span className="seat-team">{names.team(team)}</span>
       </div>
       {bubble && <div className={`bubble ${isDeclarer ? 'declarer' : ''}`}>{bubble}</div>}
+      {g.twentyEight?.trumpHidden && g.twentyEight.hiddenTrumpOwner === seat && (
+        <span className="tag hidden-trump-tag" title="This player's face-down trump card">Hidden trump</span>
+      )}
       {showBlind && (
         <div className="blind-at-seat" title="Blind trump card (still in hand)">
           <PlayingCard card={g.blindTrumpCard!} size="sm" />
@@ -315,6 +319,20 @@ function useEventEffects(roundNo: number, events: GameEvent[], names: Names, vie
           else if (e.contractType === 'fullCourt') text = `${names.label(e.seat)} (${teamOf(e.seat)}) called Full court - ${trumpName(e.trump)}`
           else if (e.forced) text = `${names.label(e.seat)} bid ${forcedBid} (compulsory) - chose ${trumpName(e.trump)}`
           else { text = `${names.label(e.seat)} chose ${trumpName(e.trump)} as trump`; tone = 'info' }
+          break
+        case 'trumpHidden':
+          if (e.kept) text = `${names.label(e.seat)} called Full court - keeping the hidden trump`
+          else if (e.contractType === 'halfCourt') text = `Half court: ${names.name(e.seat)} plays alone - trump is hidden`
+          else if (e.contractType === 'fullCourt') text = `${names.label(e.seat)} called Full court - new hidden trump`
+          else { text = `${names.label(e.seat)} placed the trump face down`; tone = 'info' }
+          break
+        case 'trumpReveal':
+          text = e.asked
+            ? `${names.name(e.seat)} asked for trump: ${trumpName(e.trump)}`
+            : `Trump revealed: ${trumpName(e.trump)}`
+          break
+        case 'kq':
+          text = `${names.name(e.seat)} declared K-Q (${teamOf(e.seat)}) - target now ${e.target}`
           break
         case 'blindReveal':
           setReveal({ card: e.card, seat: e.seat })

@@ -1,12 +1,20 @@
 // Pure round-level game logic. A round is one full deal: deal, bid, play
 // every trick, score. Every function takes a GameState and returns a
 // new one (the input is never mutated) or throws a GameError for illegal moves.
+//
+// Two games share this engine, chosen by GameState.variant:
+// - 'chagdi': 6 or 4 players, 48 cards, bids count tricks.
+// - 'twentyEight': 4 players, 32 cards, bids count card points (28 in all),
+//   open bidding, a hidden trump that is revealed on request, and K-Q.
 
 import {
   type Card, type Rng, type Suit, type TeamId, type Trump,
   createDeck, isSuit, isTrump, otherTeam, rankValue, shuffle, suitOf, teamOfSeat,
 } from './cards.ts'
-import { type ContractType, type ModeRules, type PlayerCount, RULES, modeRules } from './rules.ts'
+import {
+  type ContractType, type ModeRules, type PlayerCount, RULES, TWENTY_EIGHT, type Variant, modeRules,
+} from './rules.ts'
+import { createDeck28, pointsIn, rankValue28 } from './twentyEight.ts'
 
 export type Phase =
   | 'dealing1' | 'bidding' | 'dealerTrumpMode' | 'halfCourtTrump' | 'halfCourtPlay'
@@ -33,7 +41,13 @@ export interface Contract {
  * legal card, 'timeout' when their turn timer ran out.
  */
 export type AutoReason = 'autoplay' | 'timeout'
-export interface TrickPlay { seat: number; card: Card; auto?: AutoReason }
+export interface TrickPlay {
+  seat: number
+  card: Card
+  auto?: AutoReason
+  /** 28: played while the trump was still hidden, so it can't count as a trump. */
+  beforeReveal?: true
+}
 export interface CompletedTrick { plays: TrickPlay[]; winner: number }
 
 /** What the server did for a player whose turn timer ran out. */
@@ -56,7 +70,23 @@ export interface RoundResult {
    * already won too many tricks for the bid to be made.
    */
   endedEarly: boolean
+  /** 28 only: card points each team collected. */
+  cardPoints: Record<TeamId, number> | null
+  /** 28 only: the points the declaring team needed (after any K-Q change). */
+  target: number | null
+  /** 28 only: who declared K-Q this round, if anyone. */
+  kq: KqDeclaration | null
 }
+
+/** 28: the trump the declarer chose, kept face down until someone asks for it. */
+export interface HiddenTrump {
+  trump: Trump
+  /** The face-down card (out of its owner's hand until revealed); null for no trump. */
+  card: Card | null
+  owner: number
+}
+
+export interface KqDeclaration { seat: number; team: TeamId; cards: Card[] }
 
 export type GameEvent = { id: number } & (
   | { type: 'bid'; seat: number; amount: number; forced: boolean }
@@ -69,6 +99,9 @@ export type GameEvent = { id: number } & (
   | { type: 'noFullCourt'; seat: number }
   | { type: 'trick'; winner: number; plays: TrickPlay[] }
   | { type: 'timeout'; seats: number[]; move: TimeoutMove }
+  | { type: 'trumpHidden'; seat: number; contractType: ContractType; kept: boolean }
+  | { type: 'trumpReveal'; seat: number; trump: Trump; card: Card | null; asked: boolean }
+  | { type: 'kq'; seat: number; team: TeamId; cards: Card[]; target: number }
   | { type: 'roundOver'; made: boolean; team: TeamId; points: number; endedEarly: boolean }
 )
 
@@ -76,7 +109,8 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 type EventInput = DistributiveOmit<GameEvent, 'id'>
 
 export interface GameState {
-  /** 6 or 4; fixes every per-mode value (deal sizes, bids, tricks). */
+  variant: Variant
+  /** 6 or 4; fixes every per-mode value (deal sizes, bids, tricks). 28 is always 4. */
   players: PlayerCount
   phase: Phase
   /** The phase to return to when a pause ends. */
@@ -101,6 +135,17 @@ export interface GameState {
   result: RoundResult | null
   ready: number[]
   events: GameEvent[]
+  // ---- 28 only (left at their defaults in Chagdi)
+  /** The face-down trump. While it is hidden, `trump` stays null. */
+  hiddenTrump: HiddenTrump | null
+  trumpRevealed: boolean
+  /** The player who just asked for trump, and so must play a trump if they have one. */
+  mustTrump: number | null
+  cardPoints: Record<TeamId, number>
+  /** The declaring team's points target: the bid, moved by K-Q; 28 for full court. */
+  target: number | null
+  kqDeclared: boolean
+  kq: KqDeclaration | null
 }
 
 export class GameError extends Error {
@@ -113,7 +158,11 @@ export class GameError extends Error {
   }
 }
 
-export const rulesOf = (s: Pick<GameState, 'players'>): ModeRules => modeRules(s.players)
+export const is28 = (s: { variant?: Variant }) => s.variant === 'twentyEight'
+export const rulesOf = (s: { players: PlayerCount; variant?: Variant }): ModeRules =>
+  is28(s) ? TWENTY_EIGHT.mode : modeRules(s.players)
+export const rankFor = (s: { variant?: Variant }) => (is28(s) ? rankValue28 : rankValue)
+const scoresFor = (s: { variant?: Variant }) => (is28(s) ? TWENTY_EIGHT.scores : RULES.scores)
 export const nextSeat = (s: Pick<GameState, 'players'>, seat: number) => (seat + 1) % s.players
 export const leftOfDealer = (s: Pick<GameState, 'players' | 'dealer'>) => nextSeat(s, s.dealer)
 
@@ -144,7 +193,7 @@ function requireDeclarer(s: GameState, seat: number) {
 }
 
 /** Tricks in this round: only the first deal's worth for half court. */
-export function totalTricks(s: Pick<GameState, 'contract' | 'players'>): number {
+export function totalTricks(s: Pick<GameState, 'contract' | 'players'> & { variant?: Variant }): number {
   const m = rulesOf(s)
   switch (s.contract?.type) {
     case 'halfCourt': return m.halfCourtTricks
@@ -168,14 +217,18 @@ export function startRound(
   dealer: number,
   rng: Rng = Math.random,
   players: PlayerCount = RULES.defaultPlayers,
+  variant: Variant = RULES.defaultVariant,
 ): GameState {
+  const twentyEight = variant === 'twentyEight'
+  if (twentyEight) players = TWENTY_EIGHT.mode.players
   return {
+    variant,
     players,
     phase: 'dealing1',
     pausedPhase: null,
     roundNo,
     dealer,
-    deck: shuffle(createDeck(), rng),
+    deck: shuffle(twentyEight ? createDeck28() : createDeck(), rng),
     hands: Array.from({ length: players }, () => []),
     bids: [],
     currentTurn: null,
@@ -190,6 +243,13 @@ export function startRound(
     result: null,
     ready: [],
     events: [],
+    hiddenTrump: null,
+    trumpRevealed: false,
+    mustTrump: null,
+    cardPoints: { A: 0, B: 0 },
+    target: null,
+    kqDeclared: false,
+    kq: null,
   }
 }
 
@@ -247,7 +307,26 @@ export function validBidAmounts(s: GameState): number[] {
   return out
 }
 
+/**
+ * 28: open bidding. It goes round and round until the three players after the
+ * highest bid have all passed; a player who passed may bid again on a later turn.
+ */
+function finishBiddingTurn28(s: GameState, seat: number) {
+  const high = highestBid(s)
+  // Settled by the dealer's forced bid, or by everyone else passing after the highest bid.
+  const othersPassed = high !== null && s.bids.length - 1 - s.bids.indexOf(high) === s.players - 1
+  if (!high || !(high.forced || othersPassed)) {
+    s.currentTurn = nextSeat(s, seat)
+    return
+  }
+  s.contract = { type: 'bid', declarer: high.seat, team: teamOfSeat(high.seat), bid: high.amount, forced: high.forced }
+  s.target = high.amount
+  s.currentTurn = high.seat
+  s.phase = 'chooseTrump'
+}
+
 function finishBiddingTurn(s: GameState, seat: number) {
+  if (is28(s)) return finishBiddingTurn28(s, seat)
   if (seat !== s.dealer) {
     s.currentTurn = nextSeat(s, seat)
     return
@@ -308,8 +387,10 @@ export function callHalfCourt(state: GameState, seat: number): GameState {
  * Sets trump for whichever contract is waiting on it:
  * - number bid (incl. the dealer's forced bid via "Choose trump"): a suit
  * - half court / full court: a suit or "none"
+ * In 28 the trump is hidden: see chooseHiddenTrump.
  */
-export function chooseTrump(state: GameState, seat: number, trump: Trump): GameState {
+export function chooseTrump(state: GameState, seat: number, trump: Trump, card?: Card): GameState {
+  if (is28(state)) return chooseHiddenTrump(state, seat, trump, card)
   requirePhase(state, 'chooseTrump', 'dealerTrumpMode', 'halfCourtTrump', 'fullCourtTrump')
   requireDeclarer(state, seat)
   if (!isTrump(trump)) fail('Unknown trump')
@@ -336,6 +417,133 @@ export function chooseTrump(state: GameState, seat: number, trump: Trump): GameS
       break
   }
   emit(s, { type: 'trump', seat, contractType: contract.type, trump, forced: contract.forced })
+  return s
+}
+
+// ---------------------------------------------------------------- 28: hidden trump
+
+/** Where play starts once trump is set: the declarer leads half court and full court. */
+function startPlay(s: GameState, phase: 'playing' | 'halfCourtPlay' | 'dealing2', seat: number) {
+  s.phase = phase
+  s.currentTurn = phase === 'dealing2' ? null : seat
+}
+
+/**
+ * 28: the declarer picks trump in secret. For a suit they place a card of
+ * that suit face down (it leaves their hand until revealed); for no trump
+ * there is no card. Used by the bidder, the half court declarer (from their
+ * first four cards) and a full court declarer who changes trump.
+ */
+export function chooseHiddenTrump(state: GameState, seat: number, trump: Trump, card?: Card): GameState {
+  requirePhase(state, 'chooseTrump', 'halfCourtTrump', 'fullCourtTrump')
+  requireDeclarer(state, seat)
+  if (!isTrump(trump)) fail('Unknown trump')
+  if (trump !== 'none') {
+    if (!card || !state.hands[seat].includes(card)) fail('Pick a card from your hand to place face down as trump')
+    if (suitOf(card) !== trump) fail('The face-down card must be of the trump suit')
+  }
+  const s = clone(state)
+  const contract = s.contract!
+  // A full court declarer changing trump: the old face-down card goes back to its owner.
+  const old = s.hiddenTrump
+  if (old?.card) s.hands[old.owner].push(old.card)
+  const hidden = trump === 'none' ? null : card!
+  if (hidden) s.hands[seat] = s.hands[seat].filter((c) => c !== hidden)
+  s.hiddenTrump = { trump, card: hidden, owner: seat }
+  s.trump = null
+  s.trumpRevealed = false
+  emit(s, { type: 'trumpHidden', seat, contractType: contract.type, kept: false })
+  if (s.phase === 'chooseTrump') startPlay(s, 'dealing2', seat)
+  else startPlay(s, s.phase === 'halfCourtTrump' ? 'halfCourtPlay' : 'playing', seat)
+  return s
+}
+
+/** 28: the full court declarer keeps the current hidden trump (still face down). */
+export function keepTrump(state: GameState, seat: number): GameState {
+  if (!is28(state)) fail('Choose a trump')
+  requirePhase(state, 'fullCourtTrump')
+  requireDeclarer(state, seat)
+  const s = clone(state)
+  emit(s, { type: 'trumpHidden', seat, contractType: 'fullCourt', kept: true })
+  startPlay(s, 'playing', seat)
+  return s
+}
+
+/**
+ * 28: a player who can't follow the suit led may ask for the hidden trump.
+ * It is shown to everyone, the face-down card goes back to its owner, and
+ * the asker must then play a trump if they have one.
+ */
+export function canRevealTrump(s: GameState, seat: number): boolean {
+  if (!is28(s) || s.trumpRevealed || !s.hiddenTrump) return false
+  if ((s.phase !== 'playing' && s.phase !== 'halfCourtPlay') || s.currentTurn !== seat || s.trick.length === 0) return false
+  const led = suitOf(s.trick[0].card)
+  return !s.hands[seat].some((c) => suitOf(c) === led)
+}
+
+function doReveal(s: GameState, seat: number, asked: boolean) {
+  const h = s.hiddenTrump!
+  if (h.card) s.hands[h.owner].push(h.card)
+  s.trump = h.trump
+  s.trumpRevealed = true
+  emit(s, { type: 'trumpReveal', seat, trump: h.trump, card: h.card, asked })
+}
+
+export function revealTrump(state: GameState, seat: number): GameState {
+  requirePhase(state, 'playing', 'halfCourtPlay')
+  if (!is28(state)) fail('There is no hidden trump')
+  if (state.trumpRevealed) fail('Trump has already been revealed')
+  requireTurn(state, seat)
+  if (!canRevealTrump(state, seat)) fail('You can ask for trump only when you cannot follow the suit led')
+  const s = clone(state)
+  doReveal(s, seat, true)
+  const trump = s.trump
+  if (trump !== 'none' && s.hands[seat].some((c) => suitOf(c) === trump)) s.mustTrump = seat
+  return s
+}
+
+/** 28: the trump owner must play the face-down card when it is all they have left. */
+function autoReveal(s: GameState) {
+  const h = s.hiddenTrump
+  if (!is28(s) || s.trumpRevealed || !h?.card || s.currentTurn !== h.owner) return
+  if (s.hands[h.owner].length === 0) doReveal(s, h.owner, false)
+}
+
+// ---------------------------------------------------------------- 28: K-Q
+
+/**
+ * 28: a player holding the King and Queen of the revealed trump may show
+ * them together once their team has won a trick. Once per round, for
+ * anyone; only in a normal bid (full court is always 28, half court counts
+ * tricks). The bidding team lowers its target by 4, the other team raises
+ * it by 4, within 16-28.
+ */
+export function canDeclareKQ(s: GameState, seat: number): boolean {
+  if (!is28(s) || s.kqDeclared || !s.trumpRevealed || s.phase !== 'playing') return false
+  if (s.contract?.type !== 'bid' || !isSuit(s.trump)) return false
+  const team = teamOfSeat(seat)
+  if (!s.tricks.some((t) => teamOfSeat(t.winner) === team)) return false
+  const hand = s.hands[seat]
+  return hand.includes(`K${s.trump}`) && hand.includes(`Q${s.trump}`)
+}
+
+export function declareKQ(state: GameState, seat: number): GameState {
+  requirePhase(state, 'playing')
+  if (!is28(state)) fail('K-Q is only part of 28')
+  if (state.kqDeclared) fail('K-Q has already been declared this round')
+  if (!canDeclareKQ(state, seat)) {
+    fail('You need the King and Queen of the revealed trump, and your team must have won a trick')
+  }
+  const s = clone(state)
+  const c = s.contract!
+  const team = teamOfSeat(seat)
+  const { kqAdjust, targetRange } = TWENTY_EIGHT
+  const moved = s.target! + (team === c.team ? -kqAdjust : kqAdjust)
+  s.target = Math.min(targetRange.max, Math.max(targetRange.min, moved))
+  const cards = [`K${s.trump}`, `Q${s.trump}`]
+  s.kqDeclared = true
+  s.kq = { seat, team, cards }
+  emit(s, { type: 'kq', seat, team, cards, target: s.target })
   return s
 }
 
@@ -386,6 +594,7 @@ export function callFullCourt(state: GameState, seat: number): GameState {
   if (state.fullCourtDeclines.includes(seat)) fail('You already said "No full court"')
   const s = clone(state)
   s.contract = { type: 'fullCourt', declarer: seat, team: teamOfSeat(seat), bid: s.contract?.bid ?? null, forced: false }
+  if (is28(s)) s.target = TWENTY_EIGHT.totalPoints // full court is always all 28 points
   s.currentTurn = seat
   s.phase = 'fullCourtTrump'
   emit(s, { type: 'fullCourt', seat })
@@ -439,16 +648,36 @@ export function getLegalMoves(s: GameState, seat: number): Card[] {
   if (s.trick.length === 0) return hand.slice()
   const led = suitOf(s.trick[0].card)
   const following = hand.filter((c) => suitOf(c) === led)
-  return following.length > 0 ? following : hand.slice()
+  if (following.length > 0) return following
+  // 28: having asked for trump, you must play one if you can.
+  if (s.mustTrump === seat && s.trump && s.trump !== 'none') {
+    const trumps = hand.filter((c) => suitOf(c) === s.trump)
+    if (trumps.length > 0) return trumps
+  }
+  return hand.slice()
 }
 
-/** Highest trump wins; with no trump played (or no trump), the highest card of the suit led. */
-export function resolveTrick(plays: readonly TrickPlay[], trump: Trump | null): number {
+/**
+ * Highest trump wins; with no trump played (or no trump), the highest card of
+ * the suit led. With no trump, the suit led acts as a temporary trump: it is
+ * set by each trick's first card, and no other suit can beat it.
+ * In 28 a trump-suit card played before the trump was revealed is not a trump.
+ */
+export function resolveTrick(
+  plays: readonly TrickPlay[],
+  trump: Trump | null,
+  rank: (card: Card) => number = rankValue,
+): number {
   if (plays.length === 0) fail('Empty trick')
   const led: Suit = suitOf(plays[0].card)
-  const trumps = trump && trump !== 'none' ? plays.filter((p) => suitOf(p.card) === trump) : []
+  const trumps = trump && trump !== 'none' ? plays.filter((p) => suitOf(p.card) === trump && !p.beforeReveal) : []
   const contenders = trumps.length > 0 ? trumps : plays.filter((p) => suitOf(p.card) === led)
-  return contenders.reduce((best, p) => (rankValue(p.card) > rankValue(best.card) ? p : best)).seat
+  return contenders.reduce((best, p) => (rank(p.card) > rank(best.card) ? p : best)).seat
+}
+
+/** The suit that wins a trick when no trump is in play: the first card's suit (null before a lead). */
+export function temporaryTrump(s: Pick<GameState, 'trick'>): Suit | null {
+  return s.trick.length > 0 ? suitOf(s.trick[0].card) : null
 }
 
 /**
@@ -456,6 +685,7 @@ export function resolveTrick(plays: readonly TrickPlay[], trump: Trump | null): 
  * tricksPerRound + 1 - bid tricks (6 players: 9 - bid; 4 players: 13 - bid).
  */
 export function bidDefeated(s: GameState): boolean {
+  if (is28(s)) return false // 28 bids are scored on points at the end of the round
   const c = s.contract
   if (!c || c.type !== 'bid' || c.bid === null) return false
   return s.tricksWon[otherTeam(c.team)] >= defeatThreshold(s, c.bid)
@@ -470,23 +700,35 @@ export function playCard(state: GameState, seat: number, card: Card, auto?: Auto
   if (!getLegalMoves(state, seat).includes(card)) fail('You must follow the suit led')
   const s = clone(state)
   s.hands[seat] = s.hands[seat].filter((c) => c !== card)
-  s.trick.push(auto ? { seat, card, auto } : { seat, card })
+  const play: TrickPlay = { seat, card }
+  if (auto) play.auto = auto
+  if (is28(s) && !s.trumpRevealed) play.beforeReveal = true
+  s.trick.push(play)
+  s.mustTrump = null
   if (s.trick.length < playingSeats(s).length) {
     s.currentTurn = nextPlayingSeat(s, seat)
+    autoReveal(s)
     return s
   }
-  const winner = resolveTrick(s.trick, s.trump)
+  const winner = resolveTrick(s.trick, s.trump, rankFor(s))
+  const winTeam = teamOfSeat(winner)
   s.tricks.push({ plays: s.trick, winner })
-  s.tricksWon[teamOfSeat(winner)]++
+  s.tricksWon[winTeam]++
+  if (is28(s)) s.cardPoints[winTeam] += pointsIn(s.trick)
   emit(s, { type: 'trick', winner, plays: s.trick })
   s.trick = []
   const contract = s.contract!
-  // Half court and full court fail on the first trick lost. (In a half court
-  // only the declarer plays for their team, so they must win every trick.)
-  const lostAllOrNothing = contract.type !== 'bid' && teamOfSeat(winner) !== contract.team
-  if (lostAllOrNothing || s.tricks.length === totalTricks(s)) return finishRound(s, false)
+  // Half court fails on the first trick lost: only the declarer plays for
+  // their team, so they must win every trick. Chagdi's full court fails the
+  // same way; 28's full court fails once the other team takes any points.
+  const lost = teamOfSeat(winner) !== contract.team
+  const failed = contract.type === 'halfCourt' ? lost
+    : contract.type === 'fullCourt' ? (is28(s) ? s.cardPoints[otherTeam(contract.team)] > 0 : lost)
+      : false
+  if (failed || s.tricks.length === totalTricks(s)) return finishRound(s, false)
   if (bidDefeated(s)) return finishRound(s, true)
   s.currentTurn = winner
+  autoReveal(s)
   return s
 }
 
@@ -494,27 +736,43 @@ export function playCard(state: GameState, seat: number, card: Card, auto?: Auto
 
 export function scoreRound(s: GameState, endedEarly = false): RoundResult {
   const c = s.contract
-  if (!c || s.trump === null) fail('No contract to score')
+  const trump = s.trump ?? s.hiddenTrump?.trump ?? null
+  if (!c || trump === null) fail('No contract to score')
   const tricksWon = { ...s.tricksWon }
-  const made = c.type === 'bid'
-    ? tricksWon[c.team] >= c.bid!
-    : tricksWon[otherTeam(c.team)] === 0 && s.tricks.length === totalTricks(s)
+  const twentyEight = is28(s)
+  const made = twentyEight
+    ? c.type === 'bid' ? s.cardPoints[c.team] >= s.target!
+      : c.type === 'fullCourt' ? s.cardPoints[otherTeam(c.team)] === 0 && s.tricks.length === totalTricks(s)
+        : tricksWon[otherTeam(c.team)] === 0 && s.tricks.length === totalTricks(s)
+    : c.type === 'bid'
+      ? tricksWon[c.team] >= c.bid!
+      : tricksWon[otherTeam(c.team)] === 0 && s.tricks.length === totalTricks(s)
+  const scores = scoresFor(s)[c.type]
   return {
     contractType: c.type,
     declarer: c.declarer,
     team: c.team,
     bid: c.type === 'bid' ? c.bid : null,
     replacedBid: c.type === 'fullCourt' ? c.bid : null,
-    trump: s.trump,
+    trump,
     blindTrumpCard: s.blindTrump ? s.blindTrumpCard : null,
     tricksWon,
     made,
-    points: made ? RULES.scores[c.type].made : RULES.scores[c.type].failed,
+    points: made ? scores.made : scores.failed,
     endedEarly: endedEarly && !made,
+    cardPoints: twentyEight ? { ...s.cardPoints } : null,
+    target: twentyEight && c.type !== 'halfCourt' ? s.target : null,
+    kq: s.kq,
   }
 }
 
 function finishRound(s: GameState, endedEarly: boolean): GameState {
+  // 28: a trump still face down is shown to everyone once the round is over.
+  if (is28(s) && !s.trumpRevealed && s.hiddenTrump) {
+    if (s.hiddenTrump.card) s.hands[s.hiddenTrump.owner].push(s.hiddenTrump.card)
+    s.trump = s.hiddenTrump.trump
+    s.trumpRevealed = true
+  }
   s.result = scoreRound(s, endedEarly)
   s.phase = 'roundOver'
   s.currentTurn = null

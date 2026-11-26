@@ -1,6 +1,7 @@
 import {
-  type Card, type GameState, type PlayerCount, type Rng, type Room, type TeamId, SUITS, addPlayer, advanceAuto,
-  applyGameAction, autoDelay, createRoom, getLegalMoves, joinTeam, startGame, validBidAmounts,
+  type Card, type GameState, type PlayerCount, type Rng, type Room, type TeamId, type Variant, SUITS, addPlayer,
+  advanceAuto, applyGameAction, autoDelay, canDeclareKQ, canRevealTrump, createRoom, getLegalMoves, joinTeam,
+  startGame, suitOf, validBidAmounts,
 } from '../index.ts'
 
 /** Deterministic PRNG so tests are repeatable. */
@@ -22,21 +23,26 @@ export function player(i: number) {
 }
 
 /** A lobby with `count` players and nobody on a team yet. p0 is the host. */
-export function lobby(count: number, mode: PlayerCount = 6): Room {
-  let room = createRoom('ABCDE', player(0), 0, mode)
+export function lobby(count: number, mode: PlayerCount = 6, variant: Variant = 'chagdi'): Room {
+  let room = createRoom('ABCDE', player(0), 0, mode, variant)
   for (let i = 1; i < count; i++) room = addPlayer(room, player(i))
   return room
 }
 
 /** A full room; even-indexed players on Team A, odd on Team B (in join order). */
-export function fullLobby(mode: PlayerCount = 6): Room {
-  let room = lobby(mode, mode)
+export function fullLobby(mode: PlayerCount = 6, variant: Variant = 'chagdi'): Room {
+  let room = lobby(mode, mode, variant)
   for (let i = 0; i < mode; i++) room = joinTeam(room, `p${i}`, i % 2 === 0 ? 'A' : 'B')
   return room
 }
 
 export function startedRoom(rng: Rng = seeded(7), mode: PlayerCount = 6): Room {
   return startGame(fullLobby(mode), 'p0', rng)
+}
+
+/** A started 28 room: p0..p3, Team A in seats 0 and 2. */
+export function started28(rng: Rng = seeded(7)): Room {
+  return startGame(fullLobby(4, 'twentyEight'), 'p0', rng)
 }
 
 export const seatsOf = (g: Pick<GameState, 'players'>) => Array.from({ length: g.players }, (_, s) => s)
@@ -82,10 +88,20 @@ export function randomStep(room: Room, rng: Rng): Room {
         ? applyGameAction(room, at(g.dealer), { type: 'blindTrump' }, rng)
         : applyGameAction(room, at(g.dealer), { type: 'chooseTrump', trump: pick(SUITS, rng) }, rng)
     case 'chooseTrump':
-      return applyGameAction(room, at(g.contract!.declarer), { type: 'chooseTrump', trump: pick(SUITS, rng) }, rng)
     case 'halfCourtTrump':
-    case 'fullCourtTrump':
-      return applyGameAction(room, at(g.contract!.declarer), { type: 'chooseTrump', trump: pick([...SUITS, 'none'] as const, rng) }, rng)
+    case 'fullCourtTrump': {
+      const declarer = g.contract!.declarer
+      if (g.variant === 'twentyEight') {
+        // 28: keep the hidden trump, choose no trump, or place a random card face down.
+        const r = rng()
+        if (g.phase === 'fullCourtTrump' && r < 0.4) return applyGameAction(room, at(declarer), { type: 'keepTrump' }, rng)
+        if (r < 0.15) return applyGameAction(room, at(declarer), { type: 'chooseTrump', trump: 'none' }, rng)
+        const card = pick(g.hands[declarer], rng)
+        return applyGameAction(room, at(declarer), { type: 'chooseTrump', trump: suitOf(card), card }, rng)
+      }
+      const options = g.phase === 'chooseTrump' ? SUITS : ([...SUITS, 'none'] as const)
+      return applyGameAction(room, at(declarer), { type: 'chooseTrump', trump: pick(options, rng) }, rng)
+    }
     case 'fullCourtCall': {
       const seat = seatsOf(g).find((s) => !g.fullCourtDeclines.includes(s))!
       return applyGameAction(room, at(seat), { type: rng() < 0.03 ? 'fullCourt' : 'noFullCourt' }, rng)
@@ -93,6 +109,10 @@ export function randomStep(room: Room, rng: Rng): Room {
     case 'playing':
     case 'halfCourtPlay': {
       const seat = g.currentTurn!
+      // 28: sometimes declare K-Q or ask for the hidden trump first.
+      const kqSeat = seatsOf(g).find((s) => canDeclareKQ(g, s))
+      if (kqSeat !== undefined && rng() < 0.7) return applyGameAction(room, at(kqSeat), { type: 'declareKQ' }, rng)
+      if (canRevealTrump(g, seat) && rng() < 0.5) return applyGameAction(room, at(seat), { type: 'revealTrump' }, rng)
       return applyGameAction(room, at(seat), { type: 'play', card: pick(getLegalMoves(g, seat), rng) }, rng)
     }
     case 'roundOver': {

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { RULES, type RoomView, SUITS, SUIT_SYMBOLS, type Trump, trumpName } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
 import type { Names } from '../names.ts'
+import { ActionPanel28 } from './ActionPanel28.tsx'
 
 interface Props {
   view: RoomView
@@ -55,6 +56,9 @@ export function ActionPanel({ view, names, act }: Props) {
     )
   }
 
+  // 28 shares bidding with Chagdi; trump choice, play extras and the full court call are its own.
+  if (g.variant === 'twentyEight') return <ActionPanel28 view={view} names={names} send={send} disabled={disabled} />
+
   if (phase === 'dealerTrumpMode' && iDeclare) {
     return (
       <section className="action-panel">
@@ -99,34 +103,8 @@ export function ActionPanel({ view, names, act }: Props) {
   }
 
   if (phase === 'fullCourtCall') {
-    const declined = g.fullCourtDeclines.includes(me)
-    return (
-      <section className="action-panel full-court">
-        <h4>
-          Full court? Win all {m.fullCourtTricks} tricks for +{RULES.scores.fullCourt.made} (or lose {-RULES.scores.fullCourt.failed}). First to call gets it.
-        </h4>
-        <div className="btn-row">
-          <button type="button" className="btn accent big" disabled={disabled || declined} onClick={() => send({ type: 'fullCourt' })}>
-            Full court
-          </button>
-          <button type="button" className="btn ghost big" disabled={disabled || declined} onClick={() => send({ type: 'noFullCourt' })}>
-            No full court
-          </button>
-        </div>
-        <ul className="answers">
-          {Array.from({ length: view.playerCount }, (_, seat) => {
-            const done = g.fullCourtDeclines.includes(seat)
-            return (
-              <li key={seat} className={done ? 'done' : 'pending'}>
-                <span className="mark">{done ? '✓' : '…'}</span>
-                {names.label(seat)}
-                <span className="muted small">{done ? 'No full court' : 'deciding'}</span>
-              </li>
-            )
-          })}
-        </ul>
-      </section>
-    )
+    const heading = `Full court? Win all ${m.fullCourtTricks} tricks for +${RULES.scores.fullCourt.made} (or lose ${-RULES.scores.fullCourt.failed}). First to call gets it.`
+    return <FullCourtCall view={view} names={names} send={send} disabled={disabled} heading={heading} />
   }
 
   return null
@@ -162,5 +140,42 @@ function TrumpPicker({ options, initial, disabled, onConfirm, onCancel }: {
         {onCancel && <button type="button" className="btn ghost" onClick={onCancel}>Back</button>}
       </div>
     </div>
+  )
+}
+
+/** Everyone answers at once: Full court or No full court. */
+export function FullCourtCall({ view, names, send, disabled, heading }: {
+  view: RoomView
+  names: Names
+  send: (a: ClientAction) => Promise<void>
+  disabled: boolean
+  heading: string
+}) {
+  const g = view.game!
+  const declined = g.fullCourtDeclines.includes(g.mySeat)
+  return (
+    <section className="action-panel full-court">
+      <h4>{heading}</h4>
+      <div className="btn-row">
+        <button type="button" className="btn accent big" disabled={disabled || declined} onClick={() => send({ type: 'fullCourt' })}>
+          Full court
+        </button>
+        <button type="button" className="btn ghost big" disabled={disabled || declined} onClick={() => send({ type: 'noFullCourt' })}>
+          No full court
+        </button>
+      </div>
+      <ul className="answers">
+        {Array.from({ length: view.playerCount }, (_, seat) => {
+          const done = g.fullCourtDeclines.includes(seat)
+          return (
+            <li key={seat} className={done ? 'done' : 'pending'}>
+              <span className="mark">{done ? '✓' : '…'}</span>
+              {names.label(seat)}
+              <span className="muted small">{done ? 'No full court' : 'deciding'}</span>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
   )
 }

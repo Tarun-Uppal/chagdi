@@ -40,6 +40,12 @@ export function turnBanner(g: GameView, names: Names, m: ModeRules): { title: st
   const seat = activeSeat(g)
   if (seat !== null) {
     const title = names.isMe(seat) ? 'Your turn' : `${names.name(seat)}'s turn`
+    if (g.twentyEight && (g.activePhase === 'chooseTrump' || g.activePhase === 'halfCourtTrump')) {
+      return { title, subtitle: g.activePhase === 'halfCourtTrump' ? 'Half court: hiding a trump card' : 'Hiding a trump card' }
+    }
+    if (g.twentyEight && g.activePhase === 'bidding') {
+      return { title, subtitle: g.forcedDealerTurn ? `Everyone passed: the dealer must bid ${m.forcedBid} or call Half court` : 'Bidding points (until three pass in a row)' }
+    }
     if (g.activePhase === 'playing' || g.activePhase === 'halfCourtPlay') {
       const n = Math.min(g.tricksPlayed + 1, g.totalTricks)
       return { title, subtitle: `Trick ${n} of ${g.totalTricks}${g.trick.length === 0 ? ' · leads' : ''}` }
@@ -79,6 +85,12 @@ export function contractLine(g: GameView, names: Names): string | null {
   if (!c) return null
   const who = names.label(c.declarer)
   const team = names.team(c.team)
+  if (g.twentyEight) {
+    const t = g.twentyEight
+    const trump = t.trumpHidden ? 'trump hidden' : g.trump ? trumpName(g.trump) : null
+    const what = c.type === 'bid' ? `bid ${c.bid}${c.forced ? ' (compulsory)' : ''}` : `called ${contractText(c.type, null)}`
+    return `${who} (${team}) ${what}${trump ? ` - ${trump}` : ''}`
+  }
   if (c.type === 'bid' && c.forced) {
     if (g.blindTrump) return `${who} bid ${c.bid} (compulsory) - blind trump`
     if (g.trump) return `${who} bid ${c.bid} (compulsory) - chose ${trumpName(g.trump)}`

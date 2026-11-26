@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import {
   type GameAction, GameError, type Rng, type Room, RULES, addPlayer, applyGameAction, buildRoomView, closeRoom,
-  createRoom, endGame, isPlayerCount, joinTeam, migrateRoom, movePlayer, removePlayer, renameTeam, reorderPlayer,
+  createRoom, endGame, isPlayerCount, isVariant, joinTeam, migrateRoom, movePlayer, removePlayer, renameTeam, reorderPlayer,
   resetScore, runDueSteps, scheduleAuto, setConnected, startGame, updateSettings,
 } from '../shared/game/index.ts'
 import type { ApiRequests, ApiResponses, ClientAction, LobbyAction, Outcome, RoomClosed, Session } from '../shared/protocol.ts'
@@ -136,11 +136,13 @@ export function createService({ store, now = Date.now, rng = secureRng }: Servic
       const host = { id: randomUUID(), token: randomUUID(), username: String(req?.username ?? '') }
       const playerCount = req?.playerCount ?? RULES.defaultPlayers
       if (!isPlayerCount(playerCount)) throw new GameError('A room is for 4 or 6 players', 'BAD_MODE')
+      const variant = req?.variant ?? RULES.defaultVariant
+      if (!isVariant(variant)) throw new GameError('Unknown game', 'BAD_MODE')
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         let code = ''
         for (let i = 0; i < RULES.roomCodeLength; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]
         const t = now()
-        const room = createRoom(code, host, t, playerCount) // validates the username
+        const room = createRoom(code, host, t, playerCount, variant) // validates the username
         if (!(await store.save(room, 0, keepUntil(room, t)))) continue // code taken; try another
         await store.touch(code, host.token, t)
         const session: Session = { code, playerId: host.id, token: host.token }

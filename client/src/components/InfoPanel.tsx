@@ -1,5 +1,5 @@
 import { type RoomView, SUIT_SYMBOLS, type TeamId, suitOf, trumpName } from '../../../shared/game/index.ts'
-import type { Names } from '../names.ts'
+import { type Names, shortCard } from '../names.ts'
 
 const TEAMS: TeamId[] = ['A', 'B']
 
@@ -9,11 +9,13 @@ export function InfoPanel({ view, names }: { view: RoomView; names: Names }) {
   const lead = g.trick[0] ?? null
   const ledSuit = lead ? suitOf(lead.card) : null
   const trump = g.trump
+  const t28 = g.twentyEight
+  const mine = t28?.myHiddenTrump ?? null
 
   return (
     <section className="info-panel" aria-label="Trick and score">
       <div className="info-tile">
-        <span className="info-label">Current suit</span>
+        <span className="info-label">{g.temporaryTrump ? 'Current suit (temporary trump)' : 'Current suit'}</span>
         <span className={`info-value suit-value ${ledSuit === 'H' || ledSuit === 'D' ? 'red' : ''}`}>
           {ledSuit ? <><span className="info-sym">{SUIT_SYMBOLS[ledSuit]}</span> {trumpName(ledSuit)}</> : '-'}
         </span>
@@ -22,7 +24,9 @@ export function InfoPanel({ view, names }: { view: RoomView; names: Names }) {
       <div className="info-tile">
         <span className="info-label">Trump</span>
         <span className={`info-value suit-value ${trump === 'H' || trump === 'D' ? 'red' : ''}`}>
-          {trump === null
+          {t28?.trumpHidden
+            ? <>Hidden{mine && <span className="muted small hidden-mine">yours: {mine.card ? shortCard(mine.card) : 'No trump'}</span>}</>
+            : trump === null
             ? (g.blindTrump ? 'Blind (after the deal)' : 'Not chosen')
             : trump === 'none'
               ? 'No trump'

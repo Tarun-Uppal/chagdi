@@ -1,16 +1,18 @@
 // Pure room-level logic: lobby, teams, seats, and stitching rounds together
 // into a game with team scores. Functions return a new Room.
 
-import { type Card, type Rng, SUITS, type TeamId, type Trump, isCard, isTrump } from './cards.ts'
+import { type Card, type Rng, SUITS, type TeamId, type Trump, isCard, isTrump, suitOf } from './cards.ts'
 import {
-  type GameState, GameError, type Phase, callFullCourt, callHalfCourt, chooseBlindTrump, chooseTrump,
-  dealInitial, dealRest, declineFullCourt, getLegalMoves, isForcedDealerTurn, markReady, noteTimeout, pass,
-  pauseGame, placeBid, playCard, resumeGame, revealBlindTrump, rulesOf, startRound,
+  type GameState, GameError, type KqDeclaration, type Phase, callFullCourt, callHalfCourt, canRevealTrump, chooseBlindTrump, chooseTrump,
+  dealInitial, dealRest, declareKQ, declineFullCourt, getLegalMoves, is28, isForcedDealerTurn, keepTrump, markReady,
+  noteTimeout, pass, pauseGame, placeBid, playCard, resumeGame, revealBlindTrump, revealTrump, rulesOf, startRound,
 } from './game.ts'
-import { type ContractType, type PlayerCount, RULES, isPlayerCount, modeRules } from './rules.ts'
+import {
+  type ContractType, type PlayerCount, RULES, TWENTY_EIGHT, type Variant, isPlayerCount, isVariant, modeRules,
+} from './rules.ts'
 
 /** Bumped whenever the stored Room shape changes; see migrate.ts. */
-export const ROOM_SCHEMA = 3
+export const ROOM_SCHEMA = 4
 
 export interface Player {
   id: string
@@ -37,6 +39,10 @@ export interface RoundRecord {
   points: number
   /** The round stopped early because the bid could no longer be made. */
   endedEarly: boolean
+  /** 28 only: card points each team collected, the points target, and any K-Q. */
+  cardPoints: Record<TeamId, number> | null
+  target: number | null
+  kq: KqDeclaration | null
   /** Running team totals after this round. */
   totals: Record<TeamId, number>
 }
@@ -101,6 +107,8 @@ export interface Room {
   status: RoomStatus
   /** 6 (3 vs 3) or 4 (2 vs 2), chosen by the host when creating the room. */
   playerCount: PlayerCount
+  /** Chagdi, or 28 (always 4 players). Chosen by the host when creating the room. */
+  variant: Variant
   teamNames: Record<TeamId, string>
   /** Array order is join order; within a team it is also the seat order. */
   players: Player[]
@@ -123,7 +131,14 @@ export type GameAction =
   | { type: 'bid'; amount: number }
   | { type: 'pass' }
   | { type: 'halfCourt' }
-  | { type: 'chooseTrump'; trump: Trump }
+  /** In 28, a suit trump also names the card to place face down. */
+  | { type: 'chooseTrump'; trump: Trump; card?: Card }
+  /** 28: the full court declarer keeps the current hidden trump. */
+  | { type: 'keepTrump' }
+  /** 28: ask for the hidden trump when you can't follow suit. */
+  | { type: 'revealTrump' }
+  /** 28: show the King and Queen of trump together. */
+  | { type: 'declareKQ' }
   | { type: 'blindTrump' }
   | { type: 'fullCourt' }
   | { type: 'noFullCourt' }
@@ -191,7 +206,10 @@ export function createRoom(
   host: Pick<Player, 'id' | 'token' | 'username'>,
   now: number,
   playerCount: PlayerCount = RULES.defaultPlayers,
+  variant: Variant = RULES.defaultVariant,
 ): Room {
+  if (!isVariant(variant)) fail('Unknown game', 'BAD_MODE')
+  if (variant === 'twentyEight') playerCount = TWENTY_EIGHT.mode.players
   if (!isPlayerCount(playerCount)) fail('A room is for 4 or 6 players', 'BAD_MODE')
   const room: Room = {
     schema: ROOM_SCHEMA,
@@ -201,6 +219,7 @@ export function createRoom(
     expiresAt: now + RULES.roomTtlMs,
     status: 'lobby',
     playerCount,
+    variant,
     teamNames: { ...RULES.defaultTeamNames },
     players: [],
     scores: { A: 0, B: 0 },
@@ -338,7 +357,7 @@ export function startGame(room: Room, actorId: string, rng: Rng = Math.random): 
   r.history = []
   r.scoreResets = []
   const dealer = Math.floor(rng() * r.playerCount)
-  r.game = startRound(1, dealer, rng, r.playerCount)
+  r.game = startRound(1, dealer, rng, r.playerCount, r.variant)
   r.autoDueAt = null
   r.turnTimer = null
   return syncPause(r)
@@ -458,6 +477,9 @@ function recordRound(r: Room) {
     made: res.made,
     points: res.points,
     endedEarly: res.endedEarly,
+    cardPoints: res.cardPoints,
+    target: res.target,
+    kq: res.kq,
     totals: { ...r.scores },
   })
 }
@@ -469,7 +491,7 @@ function commit(room: Room, next: GameState, rng: Rng): Room {
   r.game = next
   if (prev.phase !== 'roundOver' && next.phase === 'roundOver') recordRound(r)
   if (next.phase === 'roundOver' && next.ready.length === next.players) {
-    r.game = startRound(next.roundNo + 1, (next.dealer + 1) % next.players, rng, next.players)
+    r.game = startRound(next.roundNo + 1, (next.dealer + 1) % next.players, rng, next.players, next.variant)
   }
   return r
 }
@@ -485,7 +507,8 @@ export function applyGameAction(room: Room, playerId: string, action: GameAction
     case 'halfCourt': next = callHalfCourt(g, seat); break
     case 'chooseTrump':
       if (!isTrump(action.trump)) fail('Unknown trump')
-      next = chooseTrump(g, seat, action.trump)
+      if (action.card !== undefined && !isCard(action.card)) fail('Unknown card')
+      next = chooseTrump(g, seat, action.trump, action.card)
       break
     case 'blindTrump': next = chooseBlindTrump(g, seat); break
     case 'fullCourt': next = callFullCourt(g, seat); break
@@ -495,6 +518,9 @@ export function applyGameAction(room: Room, playerId: string, action: GameAction
       next = playCard(g, seat, action.card)
       break
     case 'ready': next = markReady(g, seat); break
+    case 'keepTrump': next = keepTrump(g, seat); break
+    case 'revealTrump': next = revealTrump(g, seat); break
+    case 'declareKQ': next = declareKQ(g, seat); break
     default: fail('Unknown action')
   }
   return commit(room, next, rng)
@@ -557,10 +583,15 @@ export function timedSeats(game: GameState): number[] {
   return g.contract ? [g.contract.declarer] : []
 }
 
-/** The one card the current player can play, if they have exactly one legal card. */
+/**
+ * The one card the current player can play, if they have exactly one legal
+ * card. Not in 28 while they could still ask for the hidden trump: that is a
+ * real choice, so the move is left to them.
+ */
 export function onlyLegalCard(game: GameState): Card | null {
   const g = unpaused(game)
   if (g.currentTurn === null) return null
+  if (canRevealTrump(g, g.currentTurn)) return null
   const legal = getLegalMoves(g, g.currentTurn)
   return legal.length === 1 ? legal[0] : null
 }
@@ -634,14 +665,20 @@ export function timeoutMove(g: GameState, kind: 'turn' | 'autoplay', rng: Rng = 
       const seat = g.currentTurn!
       if (!isForcedDealerTurn(g)) return pass(noteTimeout(g, [seat], 'pass'), seat)
       const bid = placeBid(noteTimeout(g, [seat], 'forcedBid'), seat, rulesOf(g).forcedBid)
-      return chooseBlindTrump(bid, seat)
+      // 28 has no blind trump: the dealer then picks a hidden trump (on its own clock).
+      return is28(g) ? bid : chooseBlindTrump(bid, seat)
     }
     case 'dealerTrumpMode':
     case 'chooseTrump':
     case 'halfCourtTrump':
     case 'fullCourtTrump': {
       const seat = g.contract!.declarer
-      return chooseTrump(noteTimeout(g, [seat], 'trump'), seat, pick(SUITS, rng))
+      const noted = noteTimeout(g, [seat], 'trump')
+      if (!is28(g)) return chooseTrump(noted, seat, pick(SUITS, rng))
+      // 28: a full court declarer keeps the hidden trump; otherwise a random card goes face down.
+      if (g.phase === 'fullCourtTrump') return keepTrump(noted, seat)
+      const card = pick(g.hands[seat], rng)
+      return chooseTrump(noted, seat, suitOf(card), card)
     }
     case 'fullCourtCall': {
       const seats = timedSeats(g)

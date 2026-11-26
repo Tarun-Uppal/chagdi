@@ -795,3 +795,9 @@ button.card:disabled { cursor: default; }
 .sit-out-tag { background: rgba(255, 255, 255, 0.12); }
 .sit-out-note { margin: 0; text-align: center; font-weight: 600; color: var(--muted); }
 .my-hand.sitting-out .card { filter: brightness(0.5) saturate(0.4); }
+
+/* ------------------------------------------------------------ 28 */
+
+.hidden-trump-tag { background: rgba(123, 76, 224, 0.25); color: #cbb5ff; margin-top: 2px; }
+.hidden-mine { margin-left: 6px; font-weight: 600; }
+.hidden-trump-cards { align-items: center; }

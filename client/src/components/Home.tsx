@@ -1,6 +1,7 @@
 import { type FormEvent, useRef, useState } from 'react'
 import {
-  MODES, PLAYER_COUNTS, type PlayerCount, RULES, cleanUsername, modeLabel, usernameError,
+  MODES, PLAYER_COUNTS, type PlayerCount, RULES, TWENTY_EIGHT, type Variant, cleanUsername, modeLabel, usernameError,
+  variantLabel,
 } from '../../../shared/game/index.ts'
 import type { Outcome, Session } from '../../../shared/protocol.ts'
 import { api, storage } from '../api.ts'
@@ -15,7 +16,12 @@ export function Home({ notice, onEnter }: Props) {
   const [code, setCode] = useState(() => new URLSearchParams(window.location.search).get('room')?.toUpperCase() ?? '')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [playerCount, setPlayerCount] = useState<PlayerCount>(RULES.defaultPlayers)
+  // The game to create: Chagdi with 6 or 4 players, or 28 (always 4).
+  const [game, setGame] = useState<{ variant: Variant; playerCount: PlayerCount }>({ variant: 'chagdi', playerCount: RULES.defaultPlayers })
+  const choices: { variant: Variant; playerCount: PlayerCount }[] = [
+    ...PLAYER_COUNTS.map((n) => ({ variant: 'chagdi' as const, playerCount: n })),
+    { variant: 'twentyEight', playerCount: 4 },
+  ]
   const nameRef = useRef<HTMLInputElement>(null)
   const fromLink = Boolean(new URLSearchParams(window.location.search).get('room'))
 
@@ -36,7 +42,7 @@ export function Home({ notice, onEnter }: Props) {
     setBusy(true)
     setError(null)
     storage.setUsername(name)
-    const res = kind === 'create' ? await api.create(name, playerCount) : await api.join(code.trim().toUpperCase(), name)
+    const res = kind === 'create' ? await api.create(name, game.playerCount, game.variant) : await api.join(code.trim().toUpperCase(), name)
     setBusy(false)
     if (res.ok) return onEnter(res.session, res.outcome)
     setError(res.error)
@@ -74,12 +80,15 @@ export function Home({ notice, onEnter }: Props) {
         <div className="home-actions">
           <fieldset className="mode-picker">
             <legend>New room for</legend>
-            {PLAYER_COUNTS.map((n) => (
-              <label key={n} className={`mode-option ${playerCount === n ? 'selected' : ''}`}>
-                <input type="radio" name="mode" value={n} checked={playerCount === n} onChange={() => setPlayerCount(n)} />
-                {modeLabel(n)}
-              </label>
-            ))}
+            {choices.map((c) => {
+              const on = c.variant === game.variant && c.playerCount === game.playerCount
+              return (
+                <label key={`${c.variant}-${c.playerCount}`} className={`mode-option ${on ? 'selected' : ''}`}>
+                  <input type="radio" name="mode" checked={on} onChange={() => setGame(c)} />
+                  {variantLabel(c.variant, c.playerCount)}
+                </label>
+              )
+            })}
           </fieldset>
           <button type="button" className="btn primary" disabled={busy} onClick={() => go('create')}>
             Create room
@@ -122,7 +131,13 @@ export function Home({ notice, onEnter }: Props) {
             Number bid: +{RULES.scores.bid.made} / {RULES.scores.bid.failed}. Half court: +{RULES.scores.halfCourt.made} / {RULES.scores.halfCourt.failed}.
             Full court: +{RULES.scores.fullCourt.made} / {RULES.scores.fullCourt.failed}.
           </li>
-          <li>You have {RULES.turnTimeoutSeconds} seconds per move; when time runs out, a random legal move is made for you.</li>
+          <li>
+            <strong>28 (2 vs 2):</strong> 32 cards ranked J 9 A 10 K Q 8 7; J, 9, A and 10 carry 28 points in all. Bid
+            {' '}{TWENTY_EIGHT.mode.minBid}-{TWENTY_EIGHT.mode.maxBid} points; the bidder hides a trump card face down until
+            someone who can't follow suit asks for it. Half court: the caller plays alone, 3 players, 4 tricks (±{TWENTY_EIGHT.scores.halfCourt.made}).
+            Full court: collect all 28 points (±{TWENTY_EIGHT.scores.fullCourt.made}). Normal bid ±{TWENTY_EIGHT.scores.bid.made}.
+          </li>
+          <li>The host can turn on a turn timer; when time runs out, a random legal move is made for you.</li>
         </ul>
       </details>
     </main>
