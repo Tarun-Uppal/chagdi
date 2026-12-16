@@ -16,8 +16,21 @@ export async function handleApi(service: ChagdiService, name: ApiName, body: unk
   } catch (e) {
     if (e instanceof GameError) return { status: STATUS[e.code] ?? 400, body: { ok: false, error: e.message, code: e.code } }
     console.error(`api/${name} failed`, e)
+    if (isStoreUnreachable(e)) {
+      return { status: 503, body: { ok: false, error: "The server can't reach its database. Please try again shortly.", code: 'STORE' } }
+    }
     return { status: 500, body: { ok: false, error: 'Something went wrong on the server' } }
   }
+}
+
+const NETWORK_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'])
+
+/** True when the room store (Redis) could not be reached, as opposed to a bug. */
+function isStoreUnreachable(e: unknown): boolean {
+  if (!(e instanceof Error)) return false
+  if (e.name === 'MaxRetriesPerRequestError') return true // ioredis gave up connecting
+  const code = (e as { code?: unknown }).code
+  return typeof code === 'string' && NETWORK_CODES.has(code)
 }
 
 /**
