@@ -1,13 +1,13 @@
 :root {
-  --bg: #ff1a17;
-  --bg-2: #f5241f;
+  --bg: #0f1a17;
+  --bg-2: #15241f;
   --panel: #1a2b26;
   --panel-2: #213530;
   --line: #2e4741;
   --text: #eef3f1;
   --muted: #9db3ad;
-  --felt: #fd6b4c;
-  --felt-dark: #f24632;
+  --felt: #1d6b4c;
+  --felt-dark: #124632;
   --felt-rim: #5b3a1f;
   --gold: #f2c45a;
   --team-a: #5aa2ff;
@@ -601,6 +601,18 @@ button.card:disabled { cursor: default; }
   font-size: 0.88rem;
   font-weight: 700;
   color: var(--gold);
+  animation: pop-bubble 0.25s ease-out;
+}
+.disconnect-notice {
+  margin-top: 6px;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--gold);
+  background: rgba(242, 196, 90, 0.12);
+  border: 1px solid rgba(242, 196, 90, 0.3);
+  padding: 4px 12px;
+  border-radius: 999px;
+  display: inline-block;
   animation: pop-bubble 0.25s ease-out;
 }
 .auto-label {
