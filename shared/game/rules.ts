@@ -143,7 +143,7 @@ export const RULES = {
     dealing1Ms: 1200,
     dealing2Ms: 1200,
     blindTrumpRevealMs: 900,
-    trickPauseMs: 3000,
+    trickPauseMs: 5000,
   },
 } as const
 

@@ -46,31 +46,30 @@ export function Sidebar({ view, names, act, clockOffset }: Props) {
       <details className="panel secondary-info" open={open}>
         <summary>Round details</summary>
         <dl className="round-facts">
+          <dt>Score</dt>
+          <dd>{TEAMS.map((t) => `${view.teamNames[t]} ${view.scores[t]}`).join(' · ')}</dd>
           <dt>Contract</dt>
-          <dd>{line ?? 'Bidding…'}</dd>
-          <dt>Tricks won</dt>
-          <dd>
-            {TEAMS.map((t) => `${view.teamNames[t]} ${g.tricksWon[t]}`).join(' · ')}
-            {c && needed !== null && !g.twentyEight && (
-              <div className="muted small">
+          <dd>{line ?? 'Bidding...'}</dd>
+          {g.twentyEight && (
+            <><dt>Tricks won</dt>
+            <dd>{TEAMS.map((t) => `${view.teamNames[t]} ${g.tricksWon[t]}`).join(' · ')}</dd></>
+          )}
+          {c && needed !== null && !g.twentyEight && (
+            <>
+              <dt>Needs</dt>
+              <dd>
                 {view.teamNames[c.team]} needs {c.type === 'bid' ? needed : `all ${needed}`}
                 {c.type !== 'bid' && `; ${view.teamNames[otherTeam(c.team)]} must win none`}
-              </div>
-            )}
-          </dd>
-          {g.twentyEight && (
+              </dd>
+            </>
+          )}
+          {g.twentyEight?.target !== null && g.twentyEight && (
             <>
-              <dt>Card points</dt>
-              <dd>{TEAMS.map((t) => `${view.teamNames[t]} ${g.twentyEight!.cardPoints[t]}`).join(' · ')}</dd>
-              {g.twentyEight.target !== null && (
-                <>
-                  <dt>Target</dt>
-                  <dd>
-                    {g.twentyEight.target} points
-                    {g.twentyEight.kq && <span className="muted small"> (K-Q by {names.name(g.twentyEight.kq.seat)})</span>}
-                  </dd>
-                </>
-              )}
+              <dt>Target</dt>
+              <dd>
+                {g.twentyEight.target} points
+                {g.twentyEight.kq && <span className="muted small"> (K-Q by {names.name(g.twentyEight.kq.seat)})</span>}
+              </dd>
             </>
           )}
           <dt>Timer</dt>

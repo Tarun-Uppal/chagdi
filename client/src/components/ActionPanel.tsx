@@ -90,7 +90,6 @@ export function ActionPanel({ view, names, act }: Props) {
     const half = phase === 'halfCourtTrump'
     return (
       <section className="action-panel">
-        <h4>{half ? `Half court: you play alone for your team and must win all ${m.halfCourtTricks} tricks yourself.` : `Full court: your team must win all ${m.fullCourtTricks} tricks.`} Choose trump.</h4>
         <TrumpPicker
           options={[...SUITS, 'none']}
           initial={half ? undefined : g.trump ?? undefined}
@@ -155,7 +154,6 @@ export function FullCourtCall({ view, names, send, disabled, heading }: {
   const declined = g.fullCourtDeclines.includes(g.mySeat)
   return (
     <section className="action-panel full-court">
-      <h4>{heading}</h4>
       <div className="btn-row">
         <button type="button" className="btn accent big" disabled={disabled || declined} onClick={() => send({ type: 'fullCourt' })}>
           Full court

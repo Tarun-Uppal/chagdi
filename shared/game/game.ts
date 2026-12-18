@@ -278,6 +278,9 @@ export function dealRest(state: GameState): GameState {
   requirePhase(state, 'dealing2')
   const s = clone(state)
   dealOnce(s)
+  if (is28(s) && s.hiddenTrump?.card) {
+    s.hands[s.hiddenTrump.owner] = s.hands[s.hiddenTrump.owner].filter((c) => c !== s.hiddenTrump!.card)
+  }
   s.phase = s.blindTrump ? 'blindTrumpReveal' : 'fullCourtCall'
   return s
 }
@@ -429,27 +432,19 @@ function startPlay(s: GameState, phase: 'playing' | 'halfCourtPlay' | 'dealing2'
 }
 
 /**
- * 28: the declarer picks trump in secret. For a suit they place a card of
- * that suit face down (it leaves their hand until revealed); for no trump
- * there is no card. Used by the bidder, the half court declarer (from their
- * first four cards) and a full court declarer who changes trump.
+ * 28: the declarer picks trump in secret from the 5 options (4 suits or no trump).
+ * None of their own cards disappear; all cards remain in their hand.
  */
-export function chooseHiddenTrump(state: GameState, seat: number, trump: Trump, card?: Card): GameState {
+export function chooseHiddenTrump(state: GameState, seat: number, trump: Trump, _card?: Card): GameState {
   requirePhase(state, 'chooseTrump', 'halfCourtTrump', 'fullCourtTrump')
   requireDeclarer(state, seat)
   if (!isTrump(trump)) fail('Unknown trump')
-  if (trump !== 'none') {
-    if (!card || !state.hands[seat].includes(card)) fail('Pick a card from your hand to place face down as trump')
-    if (suitOf(card) !== trump) fail('The face-down card must be of the trump suit')
-  }
   const s = clone(state)
   const contract = s.contract!
   // A full court declarer changing trump: the old face-down card goes back to its owner.
   const old = s.hiddenTrump
   if (old?.card) s.hands[old.owner].push(old.card)
-  const hidden = trump === 'none' ? null : card!
-  if (hidden) s.hands[seat] = s.hands[seat].filter((c) => c !== hidden)
-  s.hiddenTrump = { trump, card: hidden, owner: seat }
+  s.hiddenTrump = { trump, card: null, owner: seat }
   s.trump = null
   s.trumpRevealed = false
   emit(s, { type: 'trumpHidden', seat, contractType: contract.type, kept: false })
@@ -547,8 +542,38 @@ export function declareKQ(state: GameState, seat: number): GameState {
   return s
 }
 
-/** Only for the dealer's forced bid: trump comes from a random second-deal card. */
-export function chooseBlindTrump(state: GameState, seat: number): GameState {
+/** 28: the cards from the deck that will be dealt to `seat` in the second deal. */
+export function nextDealCardsForSeat(state: GameState, seat: number): Card[] {
+  const { cardsPerDeal } = rulesOf(state)
+  const dealOrder = (seat - leftOfDealer(state) + state.players) % state.players
+  const startIndex = dealOrder * cardsPerDeal
+  return state.deck.slice(startIndex, startIndex + cardsPerDeal)
+}
+
+/** 28: pick a blind trump at random (or by index) from the declarer's next 4 cards. */
+export function chooseBlindTrump28(state: GameState, seat: number, cardIndex?: number, rng: Rng = Math.random): GameState {
+  requirePhase(state, 'chooseTrump')
+  requireDeclarer(state, seat)
+  const nextCards = nextDealCardsForSeat(state, seat)
+  if (nextCards.length === 0) fail('No cards left to pick from')
+  const idx = cardIndex !== undefined && cardIndex >= 0 && cardIndex < nextCards.length
+    ? cardIndex
+    : Math.floor(rng() * nextCards.length)
+  const picked = nextCards[idx]
+  const s = clone(state)
+  const contract = s.contract!
+  const trump = suitOf(picked)
+  s.hiddenTrump = { trump, card: picked, owner: seat }
+  s.trump = null
+  s.trumpRevealed = false
+  emit(s, { type: 'trumpHidden', seat, contractType: contract.type, kept: false })
+  startPlay(s, 'dealing2', seat)
+  return s
+}
+
+/** Only for the dealer's forced bid in Chagdi, or blind trump pick from next 4 cards in 28. */
+export function chooseBlindTrump(state: GameState, seat: number, cardIndex?: number, rng: Rng = Math.random): GameState {
+  if (is28(state)) return chooseBlindTrump28(state, seat, cardIndex, rng)
   requirePhase(state, 'dealerTrumpMode')
   requireDeclarer(state, seat)
   if (!state.contract?.forced || seat !== state.dealer) fail('Blind trump is only for the dealer\'s forced bid')

@@ -1,9 +1,9 @@
-import { type RoomView, SUIT_SYMBOLS, type TeamId, suitOf, trumpName } from '../../../shared/game/index.ts'
+import { type RoomView, SUIT_SYMBOLS, type TeamId, isSuit, suitOf, trumpName } from '../../../shared/game/index.ts'
 import { type Names, shortCard } from '../names.ts'
 
 const TEAMS: TeamId[] = ['A', 'B']
 
-/** The four things a player looks at most: suit led, trump, score, and who led the trick. */
+/** The four things a player looks at most: suit led, trump, the round's running totals, and who led the trick. */
 export function InfoPanel({ view, names }: { view: RoomView; names: Names }) {
   const g = view.game!
   const lead = g.trick[0] ?? null
@@ -13,7 +13,7 @@ export function InfoPanel({ view, names }: { view: RoomView; names: Names }) {
   const mine = t28?.myHiddenTrump ?? null
 
   return (
-    <section className="info-panel" aria-label="Trick and score">
+    <section className="info-panel" aria-label="Trick and round totals">
       <div className="info-tile">
         <span className="info-label">{g.temporaryTrump ? 'Current suit (temporary trump)' : 'Current suit'}</span>
         <span className={`info-value suit-value ${ledSuit === 'H' || ledSuit === 'D' ? 'red' : ''}`}>
@@ -23,9 +23,23 @@ export function InfoPanel({ view, names }: { view: RoomView; names: Names }) {
 
       <div className="info-tile">
         <span className="info-label">Trump</span>
-        <span className={`info-value suit-value ${trump === 'H' || trump === 'D' ? 'red' : ''}`}>
+        <span className={`info-value suit-value ${trump === 'H' || trump === 'D' || (t28?.trumpHidden && (mine?.trump === 'H' || mine?.trump === 'D')) ? 'red' : ''}`}>
           {t28?.trumpHidden
-            ? <>Hidden{mine && <span className="muted small hidden-mine">yours: {mine.card ? shortCard(mine.card) : 'No trump'}</span>}</>
+            ? (
+              <>
+                Hidden
+                {mine && (
+                  <span className="muted small hidden-mine">
+                    yours:{' '}
+                    {mine.card
+                      ? `${shortCard(mine.card)} (${isSuit(mine.trump) ? SUIT_SYMBOLS[mine.trump] : ''})`
+                      : !isSuit(mine.trump)
+                        ? 'No trump'
+                        : `${SUIT_SYMBOLS[mine.trump]} ${trumpName(mine.trump)}`}
+                  </span>
+                )}
+              </>
+            )
             : trump === null
             ? (g.blindTrump ? 'Blind (after the deal)' : 'Not chosen')
             : trump === 'none'
@@ -36,12 +50,12 @@ export function InfoPanel({ view, names }: { view: RoomView; names: Names }) {
       </div>
 
       <div className="info-tile score-tile">
-        <span className="info-label">Score</span>
+        <span className="info-label">{t28 ? 'Card points' : 'Tricks won'}</span>
         <span className="info-scores">
           {TEAMS.map((t) => (
             <span key={t} className={`info-score team-${t}`}>
               <span className="info-team">{view.teamNames[t]}</span>
-              <strong>{view.scores[t]}</strong>
+              <strong>{t28 ? t28.cardPoints[t] : g.tricksWon[t]}</strong>
             </span>
           ))}
         </span>

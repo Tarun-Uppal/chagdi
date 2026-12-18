@@ -1,11 +1,11 @@
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  type Card, type GameEvent, type RoomView, type TeamId, RULES, cardName, rankValue, rankValue28, sortHand, suitOf, teamOfSeat,
+  type Card, type GameEvent, type RoomView, type TeamId, RULES, SUIT_SYMBOLS, cardName, rankValue, rankValue28, sortHand, suitOf, teamOfSeat,
   trumpName,
 } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
-import { activeSeat, bidCallText, contractLine, secondsLeft, turnBanner } from '../game.ts'
-import { type Names, makeNames } from '../names.ts'
+import { activeSeat, bidCallText, secondsLeft, turnBanner } from '../game.ts'
+import { type Names, makeNames, shortCard } from '../names.ts'
 import { useNow } from '../useRoom.ts'
 import { ActionPanel } from './ActionPanel.tsx'
 import { HostMenu } from './HostMenu.tsx'
@@ -87,7 +87,6 @@ export function Table({ view, act, clockOffset }: Props) {
   const trickToShow = showLastTrick && g.lastTrick ? g.lastTrick.plays : g.trick
   const trickWinner = showLastTrick && g.lastTrick ? g.lastTrick.winner : null
   const dealing = g.activePhase === 'dealing1' || g.activePhase === 'dealing2'
-  const line = contractLine(g, names)
 
   return (
     <main className="game">
@@ -147,7 +146,6 @@ export function Table({ view, act, clockOffset }: Props) {
                   {[0, 1, 2].map((i) => <CardBack key={i} size="md" style={{ '--i': i } as CSSProperties} />)}
                 </div>
               )}
-              {!dealing && trickToShow.length === 0 && line && <div className="center-line">{line}</div>}
             </div>
 
             {trickToShow.map((p) => {
@@ -161,7 +159,6 @@ export function Table({ view, act, clockOffset }: Props) {
                 >
                   <PlayingCard card={p.card} size="sm" highlight={trickWinner === p.seat} />
                   <span className={`trick-label team-${teamOfSeat(p.seat)}`}>{names.label(p.seat)}</span>
-                  {p.auto === 'autoplay' && <span className="auto-label">Auto-played (only legal card)</span>}
                   {p.auto === 'timeout' && <span className="auto-label">Random (time&apos;s up)</span>}
                 </div>
               )
@@ -273,7 +270,22 @@ function Seat({ seat, view, names, pos, top, active, secondsLeft, sittingOut }: 
       </div>
       {bubble && <div className={`bubble ${isDeclarer ? 'declarer' : ''}`}>{bubble}</div>}
       {g.twentyEight?.trumpHidden && g.twentyEight.hiddenTrumpOwner === seat && (
-        <span className="tag hidden-trump-tag" title="This player's face-down trump card">Hidden trump</span>
+        <span
+          className="tag hidden-trump-tag"
+          title={
+            seat === g.mySeat && g.twentyEight?.myHiddenTrump
+              ? g.twentyEight.myHiddenTrump.card
+                ? `Your hidden trump: ${shortCard(g.twentyEight.myHiddenTrump.card)}`
+                : `Your hidden trump: ${trumpName(g.twentyEight.myHiddenTrump.trump)}`
+              : "This player's face-down trump"
+          }
+        >
+          {seat === g.mySeat && g.twentyEight?.myHiddenTrump
+            ? g.twentyEight.myHiddenTrump.card
+              ? `Hidden: ${shortCard(g.twentyEight.myHiddenTrump.card)}`
+              : `Hidden: ${g.twentyEight.myHiddenTrump.trump === 'none' ? 'None' : SUIT_SYMBOLS[g.twentyEight.myHiddenTrump.trump]}`
+            : 'Hidden trump'}
+        </span>
       )}
       {showBlind && (
         <div className="blind-at-seat" title="Blind trump card (still in hand)">
@@ -298,6 +310,7 @@ function useEventEffects(roundNo: number, events: GameEvent[], names: Names, vie
   const seen = useRef<{ round: number; id: number } | null>(null)
   const forcedBid = view.rules.forcedBid
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  const g = view.game
 
   useEffect(() => {
     const lastId = events.at(-1)?.id ?? 0
@@ -329,7 +342,16 @@ function useEventEffects(roundNo: number, events: GameEvent[], names: Names, vie
           if (e.kept) text = `${names.label(e.seat)} called Full court - keeping the hidden trump`
           else if (e.contractType === 'halfCourt') text = `Half court: ${names.name(e.seat)} plays alone - trump is hidden`
           else if (e.contractType === 'fullCourt') text = `${names.label(e.seat)} called Full court - new hidden trump`
-          else { text = `${names.label(e.seat)} placed the trump face down`; tone = 'info' }
+          else if (e.seat === g?.mySeat && g?.twentyEight?.myHiddenTrump?.card) {
+            text = `You picked ${shortCard(g.twentyEight.myHiddenTrump.card)} as your hidden trump (face down)`
+            tone = 'info'
+          } else if (e.seat === g?.mySeat && g?.twentyEight?.myHiddenTrump) {
+            text = `You chose ${trumpName(g.twentyEight.myHiddenTrump.trump)} as your hidden trump`
+            tone = 'info'
+          } else {
+            text = `${names.label(e.seat)} set the hidden trump`
+            tone = 'info'
+          }
           break
         case 'trumpReveal':
           text = e.asked
@@ -344,7 +366,7 @@ function useEventEffects(roundNo: number, events: GameEvent[], names: Names, vie
           later('reveal', 3400, () => setReveal(null))
           break
         case 'trick': {
-          const pauseMs = (RULES.timing as { trickPauseMs?: number }).trickPauseMs ?? 3000
+          const pauseMs = RULES.timing.trickPauseMs
           text = names.isMe(e.winner) ? 'You won the trick' : `${names.name(e.winner)} won the trick`
           tone = 'trick'
           setShowLastTrick(true)
@@ -357,10 +379,10 @@ function useEventEffects(roundNo: number, events: GameEvent[], names: Names, vie
           break
       }
       if (text) {
-        const pauseMs = (RULES.timing as { trickPauseMs?: number }).trickPauseMs ?? 3000
+        const durationMs = tone === 'trick' ? 1000 : 4000
         const banner = { key: e.id + roundNo * 1000, text, tone }
         setCallBanner(banner)
-        later('banner', tone === 'trick' ? pauseMs : 3500, () => setCallBanner(null))
+        later('banner', durationMs, () => setCallBanner(null))
       }
     }
   }, [roundNo, events, names, view.code, forcedBid])
