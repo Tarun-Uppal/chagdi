@@ -1,13 +1,13 @@
 :root {
-  --bg: #0f1a17;
-  --bg-2: #15241f;
+  --bg: #ff1a17;
+  --bg-2: #f5241f;
   --panel: #1a2b26;
   --panel-2: #213530;
   --line: #2e4741;
   --text: #eef3f1;
   --muted: #9db3ad;
-  --felt: #1d6b4c;
-  --felt-dark: #124632;
+  --felt: #fd6b4c;
+  --felt-dark: #f24632;
   --felt-rim: #5b3a1f;
   --gold: #f2c45a;
   --team-a: #5aa2ff;
