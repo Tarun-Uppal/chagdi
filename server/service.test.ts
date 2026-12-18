@@ -136,17 +136,16 @@ describe.each(backends)('service on %s', (_name, makeStore) => {
     expect(v.game!.contract).toMatchObject({ type: 'fullCourt', declarer: (await viewOf(winner)).game!.mySeat, bid: 6 })
   })
 
-  it('pauses when a player stops polling and resumes when they come back', async () => {
+  it('continues playing when a player stops polling and marks them disconnected', async () => {
     await startedGame()
     const phase = (await viewOf(0)).game!.phase
     t += RULES.presenceTimeoutMs - 1000
     await Promise.all([0, 1, 2, 4, 5].map(poll))
     expect((await viewOf(0)).game!.phase).toBe(phase)
     t += 1000
-    const paused = await viewOf(0)
-    expect(paused.game!.phase).toBe('paused')
-    expect(paused.players.find((p) => p.username === NAMES[3])!.connected).toBe(false)
-    expect(await act(paused.game!.currentTurn === 0 ? 0 : 1, { type: 'pass' })).toMatchObject({ ok: false })
+    const v = await viewOf(0)
+    expect(v.game!.phase).toBe(phase)
+    expect(v.players.find((p) => p.username === NAMES[3])!.connected).toBe(false)
 
     const back = await viewOf(3) // the "refresh": polling with the saved token
     expect(back.game!.phase).toBe(phase)
@@ -282,24 +281,25 @@ describe.each(backends)('service on %s', (_name, makeStore) => {
     expect(v1.game!.bids).toEqual([{ seat: first, call: 'pass' }])
     expect(v1.game!.events.at(-2)).toMatchObject({ type: 'timeout', seats: [first], move: 'pass' })
 
-    // Seat 3's player stops polling: the game pauses, and so does the clock.
-    const second = v1.game!.currentTurn!
+    // Seat 3's player stops polling: the game does not pause and the clock continues.
     const quiet = await bySeat(3)
     const others = sessions.map((_, i) => i).filter((i) => i !== quiet)
     t += RULES.presenceTimeoutMs
     await Promise.all(others.map(poll))
-    const paused = await viewOf(others[0])
-    expect(paused.game!.phase).toBe('paused')
-    expect(paused.game!.timer).toMatchObject({ dueAt: null, remainingMs: RULES.turnTimeoutSeconds * 1000 - RULES.presenceTimeoutMs })
-    t += 5 * 60_000
+    const v2 = await viewOf(others[0])
+    expect(v2.game!.phase).toBe('bidding')
+    expect(v2.players.find((p) => p.username === NAMES[quiet])!.connected).toBe(false)
+    expect(v2.game!.timer!.dueAt).not.toBeNull()
+
+    // Clock runs out for the current turn: moves for them without pausing
+    t += RULES.turnTimeoutSeconds * 1000
     await Promise.all(others.map(poll))
-    expect((await viewOf(others[0])).game!.bids).toHaveLength(1)
+    expect((await viewOf(others[0])).game!.bids).toHaveLength(2)
 
     await poll(quiet) // back
     const resumed = await viewOf(0)
     expect(resumed.game!.phase).toBe('bidding')
-    expect(resumed.game!.currentTurn).toBe(second)
-    expect(resumed.game!.timer!.dueAt).toBe(t + RULES.turnTimeoutSeconds * 1000 - RULES.presenceTimeoutMs)
+    expect(resumed.players.find((p) => p.username === NAMES[quiet])!.connected).toBe(true)
   })
 
   it('upgrades a room saved by the previous version and keeps playing it', async () => {

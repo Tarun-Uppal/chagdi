@@ -192,35 +192,24 @@ describe('turn timer', () => {
   })
 })
 
-describe('turn timer: pause on disconnect', () => {
-  it('freezes while the game is paused and resumes with the time that was left', () => {
+describe('turn timer: disconnect', () => {
+  it('does not pause the game or freeze the clock when a player disconnects', () => {
     let room = biddingRoom()
-    const pauseAt = DEALT_AT + 10_000
-    room = runDueSteps(setConnected(room, 'p3', false), pauseAt)
-    expect(room.game!.phase).toBe('paused')
-    expect(room.turnTimer).toMatchObject({ dueAt: null, remainingMs: 20_000 })
-    expect(buildRoomView(room, 'p0', pauseAt).game!.timer).toMatchObject({ dueAt: null, remainingMs: 20_000 })
+    const disconnectAt = DEALT_AT + 10_000
+    room = runDueSteps(setConnected(room, 'p3', false), disconnectAt)
+    expect(room.game!.phase).toBe('bidding')
+    expect(room.players.find((p) => p.id === 'p3')!.connected).toBe(false)
+    expect(room.turnTimer).toMatchObject({ dueAt: DEALT_AT + TURN_MS, remainingMs: null })
+    expect(buildRoomView(room, 'p0', disconnectAt).game!.timer).toMatchObject({ dueAt: DEALT_AT + TURN_MS, remainingMs: null })
 
-    // However long the pause, no move is made.
-    const later = runDueSteps(room, pauseAt + 10 * 60_000)
-    expect(later.game!.bids).toEqual([])
-    expect(later).toBe(room) // and nothing to save on idle polls
+    // Time runs out: move is made automatically
+    const later = runDueSteps(room, DEALT_AT + TURN_MS)
+    expect(later.game!.bids).toHaveLength(1)
 
-    const resumeAt = pauseAt + 10 * 60_000
+    const resumeAt = DEALT_AT + TURN_MS + 5000
     room = runDueSteps(setConnected(later, 'p3', true), resumeAt)
     expect(room.game!.phase).toBe('bidding')
-    expect(room.turnTimer).toMatchObject({ dueAt: resumeAt + 20_000, remainingMs: null })
-    expect(runDueSteps(room, resumeAt + 19_999).game!.bids).toEqual([])
-    expect(runDueSteps(room, resumeAt + 20_000).game!.bids).toHaveLength(1)
-  })
-
-  it('gives the player a few seconds after a pause that began with almost no time left', () => {
-    let room = biddingRoom()
-    room = runDueSteps(setConnected(room, 'p3', false), DEALT_AT + TURN_MS - 500)
-    expect(room.turnTimer!.remainingMs).toBe(500)
-    const resumeAt = DEALT_AT + 100_000
-    room = runDueSteps(setConnected(room, 'p3', true), resumeAt)
-    expect(room.turnTimer!.dueAt).toBe(resumeAt + RULES.resumeGraceMs)
+    expect(room.players.find((p) => p.id === 'p3')!.connected).toBe(true)
   })
 })
 
@@ -259,10 +248,10 @@ describe('autoplay', () => {
     expect(room.turnTimer!.kind).toBe('turn') // the leader has 4 legal cards
     room = act(room, 0, { type: 'play', card: 'AS' }, t)
     expect(room.turnTimer).toMatchObject({ kind: 'autoplay', dueAt: t + RULES.autoplayDelayMs })
-    expect(RULES.autoplayDelayMs).toBe(1000)
+    expect(RULES.autoplayDelayMs).toBeGreaterThan(0)
 
-    expect(runDueSteps(room, t + 999).game!.trick).toHaveLength(1)
-    room = runDueSteps(room, t + 1000)
+    expect(runDueSteps(room, t + RULES.autoplayDelayMs - 1).game!.trick).toHaveLength(1)
+    room = runDueSteps(room, t + RULES.autoplayDelayMs)
     expect(room.game!.trick[1]).toEqual({ seat: 1, card: 'KS', auto: 'autoplay' })
     // Autoplay is not a timeout: no "time's up" notice.
     expect(lastEvent(room)).toBeUndefined()
@@ -271,11 +260,11 @@ describe('autoplay', () => {
   it('does not fire when more than one card is legal', () => {
     const t = 10_000
     let room = act(scheduleAuto(playingWith(HANDS), t), 0, { type: 'play', card: 'AS' }, t)
-    room = runDueSteps(room, t + 1000) // seat 1 auto-plays KS
+    room = runDueSteps(room, t + RULES.autoplayDelayMs) // seat 1 auto-plays KS
     expect(room.game!.currentTurn).toBe(2)
     expect(getLegalMoves(room.game!, 2)).toEqual(['QS', 'JS'])
-    expect(room.turnTimer).toMatchObject({ kind: 'turn', dueAt: t + 1000 + TURN_MS })
-    const later = runDueSteps(room, t + 1000 + TURN_MS - 1)
+    expect(room.turnTimer).toMatchObject({ kind: 'turn', dueAt: t + RULES.autoplayDelayMs + TURN_MS })
+    const later = runDueSteps(room, t + RULES.autoplayDelayMs + TURN_MS - 1)
     expect(later.game!.trick).toHaveLength(2)
   })
 

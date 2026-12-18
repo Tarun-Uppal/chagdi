@@ -1,6 +1,6 @@
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  type Card, type GameEvent, type RoomView, type TeamId, cardName, rankValue, rankValue28, sortHand, suitOf, teamOfSeat,
+  type Card, type GameEvent, type RoomView, type TeamId, RULES, cardName, rankValue, rankValue28, sortHand, suitOf, teamOfSeat,
   trumpName,
 } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
@@ -73,19 +73,19 @@ export function Table({ view, act, clockOffset }: Props) {
   const { callBanner, reveal, showLastTrick, autoNotice } = useEventEffects(g.roundNo, g.events, names, view)
 
   const legal = new Set(g.legalMoves)
-  const myTurnToPlay = legal.size > 0
+  const myTurnToPlay = legal.size > 0 && !showLastTrick
   const hand = sortHand(g.myHand, g.variant === 'twentyEight' ? rankValue28 : rankValue)
   const [pending, setPending] = useState<Card | null>(null)
 
   async function play(card: Card) {
-    if (pending) return
+    if (pending || showLastTrick) return
     setPending(card)
     await act({ type: 'play', card })
     setPending(null)
   }
 
-  const trickToShow = g.trick.length > 0 ? g.trick : showLastTrick && g.lastTrick ? g.lastTrick.plays : []
-  const trickWinner = g.trick.length === 0 && showLastTrick ? g.lastTrick?.winner ?? null : null
+  const trickToShow = showLastTrick && g.lastTrick ? g.lastTrick.plays : g.trick
+  const trickWinner = showLastTrick && g.lastTrick ? g.lastTrick.winner : null
   const dealing = g.activePhase === 'dealing1' || g.activePhase === 'dealing2'
   const line = contractLine(g, names)
 
@@ -105,6 +105,11 @@ export function Table({ view, act, clockOffset }: Props) {
                 {secs !== null && <span className={`countdown ${secs <= 10 ? 'low' : ''}`} aria-label={`${secs} seconds left`}>{secs}s</span>}
               </div>
               <div className="turn-sub">{banner.subtitle}</div>
+              {disconnected.length > 0 && (
+                <div className="disconnect-notice" role="status">
+                  Waiting for {joinNames(disconnected.map((p) => p.username))} to reconnect...
+                </div>
+              )}
             </>
           )}
           {soloPhase && <div className="solo-line">Half court: {names.name(g.contract!.declarer)} plays alone</div>}
@@ -194,17 +199,17 @@ export function Table({ view, act, clockOffset }: Props) {
                 size="lg"
                 className="deal-in"
                 style={{ animationDelay: `${(dealIndex % m.cardsPerDeal) * 110}ms` }}
-                playable={legal.has(card) && !pending && !paused}
+                playable={legal.has(card) && !pending && !paused && !showLastTrick}
                 dimmed={myTurnToPlay && !legal.has(card)}
                 badge={isBlind ? 'Revealed trump' : undefined}
                 onClick={() => play(card)}
               />
             )
           })}
-          {hand.length === 0 && <div className="muted empty-hand">{dealing ? 'Dealing…' : 'No cards'}</div>}
+          {hand.length === 0 && <div className="muted empty-hand">{dealing ? 'Dealing...' : 'No cards'}</div>}
         </section>
 
-        {g.activePhase === 'roundOver' && g.result && <RoundSummary view={view} names={names} act={act} />}
+        {g.activePhase === 'roundOver' && g.result && !showLastTrick && <RoundSummary view={view} names={names} act={act} />}
       </div>
 
       <Sidebar view={view} names={names} act={act} clockOffset={clockOffset} />
@@ -338,21 +343,24 @@ function useEventEffects(roundNo: number, events: GameEvent[], names: Names, vie
           setReveal({ card: e.card, seat: e.seat })
           later('reveal', 3400, () => setReveal(null))
           break
-        case 'trick':
+        case 'trick': {
+          const pauseMs = (RULES.timing as { trickPauseMs?: number }).trickPauseMs ?? 3000
           text = names.isMe(e.winner) ? 'You won the trick' : `${names.name(e.winner)} won the trick`
           tone = 'trick'
           setShowLastTrick(true)
-          later('trick', 1800, () => setShowLastTrick(false))
+          later('trick', pauseMs, () => setShowLastTrick(false))
           break
+        }
         case 'timeout':
           setAutoNotice({ key: e.id + roundNo * 1000, text: `Time's up - ${TIMEOUT_TEXT[e.move]} ${joinNames(e.seats.map((s) => names.name(s)))}` })
           later('auto', 4000, () => setAutoNotice(null))
           break
       }
       if (text) {
+        const pauseMs = (RULES.timing as { trickPauseMs?: number }).trickPauseMs ?? 3000
         const banner = { key: e.id + roundNo * 1000, text, tone }
         setCallBanner(banner)
-        later('banner', tone === 'trick' ? 1800 : 3500, () => setCallBanner(null))
+        later('banner', tone === 'trick' ? pauseMs : 3500, () => setCallBanner(null))
       }
     }
   }, [roundNo, events, names, view.code, forcedBid])

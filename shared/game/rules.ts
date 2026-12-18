@@ -121,13 +121,13 @@ export const RULES = {
   /** Room notices (timer changes, score resets) kept for clients to announce. */
   noticesKept: 20,
   /** When a player has exactly one legal card, the server plays it after this pause. */
-  autoplayDelayMs: 1000,
+  autoplayDelayMs: 2000,
   /** After a disconnect pause, the player whose turn it is gets at least this long. */
-  resumeGraceMs: 5000,
+  resumeGraceMs: 10000,
   username: { min: 2, max: 16 },
   teamNameMax: 20,
   defaultTeamNames: { A: 'Team A', B: 'Team B' },
-  roomCodeLength: 5,
+  roomCodeLength: 3,
   roomTtlMs: 48 * 60 * 60 * 1000,
   /** How long a closed or expired room is kept so players can still see final scores. */
   closedRoomGraceMs: 10 * 60 * 1000,
@@ -143,6 +143,7 @@ export const RULES = {
     dealing1Ms: 1200,
     dealing2Ms: 1200,
     blindTrumpRevealMs: 900,
+    trickPauseMs: 3000,
   },
 } as const
 

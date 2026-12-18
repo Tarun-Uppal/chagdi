@@ -5,7 +5,7 @@ import { type Card, type Rng, SUITS, type TeamId, type Trump, isCard, isTrump, s
 import {
   type GameState, GameError, type KqDeclaration, type Phase, callFullCourt, callHalfCourt, canRevealTrump, chooseBlindTrump, chooseTrump,
   dealInitial, dealRest, declareKQ, declineFullCourt, getLegalMoves, is28, isForcedDealerTurn, keepTrump, markReady,
-  noteTimeout, pass, pauseGame, placeBid, playCard, resumeGame, revealBlindTrump, revealTrump, rulesOf, startRound,
+  noteTimeout, pass, placeBid, playCard, resumeGame, revealBlindTrump, revealTrump, rulesOf, startRound,
 } from './game.ts'
 import {
   type ContractType, type PlayerCount, RULES, TWENTY_EIGHT, type Variant, isPlayerCount, isVariant, modeRules,
@@ -360,7 +360,7 @@ export function startGame(room: Room, actorId: string, rng: Rng = Math.random): 
   r.game = startRound(1, dealer, rng, r.playerCount, r.variant)
   r.autoDueAt = null
   r.turnTimer = null
-  return syncPause(r)
+  return r
 }
 
 /**
@@ -436,19 +436,15 @@ export function disconnectedPlayers(room: Room): Player[] {
   return room.players.filter((p) => !p.connected)
 }
 
-/** The game pauses while anyone is disconnected and resumes when all are back. */
-function syncPause(r: Room): Room {
-  if (r.status !== 'playing' || !r.game) return r
-  r.game = disconnectedPlayers(r).length > 0 ? pauseGame(r.game) : resumeGame(r.game)
-  return r
-}
-
 export function setConnected(room: Room, playerId: string, connected: boolean): Room {
   const r = clone(room)
   const p = r.players.find((x) => x.id === playerId)
   if (!p) return room
   p.connected = connected
-  return syncPause(r)
+  if (r.status === 'playing' && r.game?.phase === 'paused') {
+    r.game = resumeGame(r.game)
+  }
+  return r
 }
 
 // ---------------------------------------------------------------- game actions
@@ -598,13 +594,17 @@ export function onlyLegalCard(game: GameState): Card | null {
 
 /** A new clock for the decision `key`, following the room's timer setting at this moment. */
 function newTimer(room: Room, g: GameState, key: string, now: number): TurnTimer {
+  const isLeadingAfterTrick = g.trick.length === 0 && g.tricks.length > 0
+  const pauseMs = (RULES.timing as { trickPauseMs?: number }).trickPauseMs ?? 3000
+  const trickLeadDelay = isLeadingAfterTrick ? pauseMs : 0
   if (onlyLegalCard(g) !== null) {
     // Autoplay works whether or not the turn timer is on.
-    return { key, kind: 'autoplay', dueAt: now + RULES.autoplayDelayMs, remainingMs: null, totalMs: RULES.autoplayDelayMs }
+    const delay = trickLeadDelay + RULES.autoplayDelayMs
+    return { key, kind: 'autoplay', dueAt: now + delay, remainingMs: null, totalMs: delay }
   }
   const totalMs = room.settings.turnTimeoutSeconds * 1000
   if (!room.settings.turnTimerEnabled) return { key, kind: 'untimed', dueAt: null, remainingMs: null, totalMs }
-  return { key, kind: 'turn', dueAt: now + totalMs, remainingMs: null, totalMs }
+  return { key, kind: 'turn', dueAt: now + trickLeadDelay + totalMs, remainingMs: null, totalMs }
 }
 
 function scheduleTurn(room: Room, now: number): TurnTimer | null {

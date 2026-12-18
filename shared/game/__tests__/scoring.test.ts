@@ -54,17 +54,24 @@ describe('scoring', () => {
   })
 })
 
-describe('pause and reconnect', () => {
-  it('pauses while anyone is disconnected and resumes in the same phase', () => {
+describe('disconnect and reconnect', () => {
+  it('continues playing while a player is disconnected and marks them offline', () => {
     let room: Room = playRounds(startedRoom(seeded(3)), 1, seeded(4))
     const phase = room.game!.phase
     room = setConnected(room, 'p3', false)
-    expect(room.game!.phase).toBe('paused')
-    expect(buildRoomView(room, 'p0', 0).game!.legalMoves).toEqual([])
-    expect(() => applyGameAction(room, playerAtSeat(room, 0), { type: 'ready' })).toThrow('paused')
+    expect(room.game!.phase).toBe(phase)
+    expect(room.players.find((p) => p.id === 'p3')!.connected).toBe(false)
+    expect(buildRoomView(room, 'p0', 0).game!.phase).toBe(phase)
+    // Connected players can still act without interruption
+    room = applyGameAction(room, playerAtSeat(room, 0), { type: 'ready' })
+    expect(room.game!.ready).toContain(0)
+
     room = setConnected(room, 'p4', false)
     room = setConnected(room, 'p3', true)
-    expect(room.game!.phase).toBe('paused')
+    expect(room.game!.phase).toBe(phase)
+    expect(room.players.find((p) => p.id === 'p3')!.connected).toBe(true)
+    expect(room.players.find((p) => p.id === 'p4')!.connected).toBe(false)
+
     room = setConnected(room, 'p4', true)
     expect(room.game!.phase).toBe(phase)
     // Seat and team are untouched by the disconnect.
