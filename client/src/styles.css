@@ -272,6 +272,7 @@ input:focus, select:focus { border-color: var(--gold); }
   border-radius: 10px;
 }
 
+
 .seat {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -813,3 +814,39 @@ button.card:disabled { cursor: default; }
 .hidden-trump-tag { background: rgba(123, 76, 224, 0.25); color: #cbb5ff; margin-top: 2px; }
 .hidden-mine { margin-left: 6px; font-weight: 600; }
 .hidden-trump-cards { align-items: center; }
+
+.blind-cards-row {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  align-items: center;
+  margin: 6px 0;
+}
+.card-choice-btn {
+  background: transparent;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.card-choice-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+}
+.card-choice-btn.selected {
+  border-color: var(--gold);
+  transform: translateY(-4px);
+  box-shadow: 0 4px 12px rgba(242, 196, 90, 0.25);
+}
+.card-choice-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.card-choice-btn.selected .card-choice-label {
+  color: var(--gold);
+}

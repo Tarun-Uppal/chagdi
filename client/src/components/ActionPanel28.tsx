@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import {
-  type Card, type RoomView, SUIT_SYMBOLS, TWENTY_EIGHT, rankValue28, sortHand, suitOf, trumpName,
+  type RoomView, SUITS, SUIT_SYMBOLS, type Trump, TWENTY_EIGHT, trumpName,
 } from '../../../shared/game/index.ts'
 import type { ClientAction } from '../../../shared/protocol.ts'
-import { type Names, shortCard } from '../names.ts'
+import type { Names } from '../names.ts'
 import { FullCourtCall } from './ActionPanel.tsx'
-import { PlayingCard } from './PlayingCard.tsx'
+import { CardBack } from './PlayingCard.tsx'
 
 interface Props {
   view: RoomView
@@ -23,16 +23,14 @@ export function ActionPanel28({ view, names, send, disabled }: Props) {
   const { scores, totalPoints } = TWENTY_EIGHT
 
   if ((phase === 'chooseTrump' || phase === 'halfCourtTrump') && iDeclare) {
-    const half = phase === 'halfCourtTrump'
     return (
       <section className="action-panel">
-        <h4>
-          {half
-            ? `Half court: you play alone against both opponents and must win all ${view.rules.halfCourtTricks} tricks.`
-            : `You won the bid with ${g.contract!.bid}.`}{' '}
-          Pick your hidden trump.
-        </h4>
-        <HiddenTrumpPicker hand={g.myHand} disabled={disabled} onConfirm={(trump, card) => send({ type: 'chooseTrump', trump, card })} />
+        <HiddenTrumpPicker
+          disabled={disabled}
+          canPickBlind={phase === 'chooseTrump'}
+          onConfirmSuit={(trump) => send({ type: 'chooseTrump', trump })}
+          onConfirmBlind={(cardIndex) => send({ type: 'blindTrump', cardIndex })}
+        />
       </section>
     )
   }
@@ -46,8 +44,12 @@ export function ActionPanel28({ view, names, send, disabled }: Props) {
             Keep the hidden trump
           </button>
         </div>
-        <p className="muted small">Or place a different card face down, or play with no trump:</p>
-        <HiddenTrumpPicker hand={g.myHand} disabled={disabled} onConfirm={(trump, card) => send({ type: 'chooseTrump', trump, card })} />
+        <p className="muted small">Or choose a new trump suit, or play with no trump:</p>
+        <HiddenTrumpPicker
+          disabled={disabled}
+          canPickBlind={false}
+          onConfirmSuit={(trump) => send({ type: 'chooseTrump', trump })}
+        />
       </section>
     )
   }
@@ -87,40 +89,86 @@ export function ActionPanel28({ view, names, send, disabled }: Props) {
   return null
 }
 
-/** Choose a card to place face down as trump (its suit is trump), or no trump. */
-function HiddenTrumpPicker({ hand, disabled, onConfirm }: {
-  hand: Card[]
+const TRUMP_OPTIONS: readonly Trump[] = [...SUITS, 'none']
+
+/** 28: choose trump from the 5 suit options, or pick blind from the next 4 cards. */
+function HiddenTrumpPicker({
+  disabled,
+  canPickBlind = false,
+  onConfirmSuit,
+  onConfirmBlind,
+}: {
   disabled: boolean
-  onConfirm: (trump: 'S' | 'H' | 'D' | 'C' | 'none', card?: Card) => void
+  canPickBlind?: boolean
+  onConfirmSuit: (trump: Trump) => void
+  onConfirmBlind?: (cardIndex: number) => void
 }) {
-  const [choice, setChoice] = useState<Card | 'none' | null>(null)
+  const [selectedSuit, setSelectedSuit] = useState<Trump | null>(null)
+  const [blindIndex, setBlindIndex] = useState<number | null>(null)
+
   return (
     <div className="trump-picker">
-      <div className="btn-row hidden-trump-cards">
-        {sortHand(hand, rankValue28).map((card) => (
-          <PlayingCard
-            key={card}
-            card={card}
-            size="md"
-            playable
-            highlight={choice === card}
-            onClick={() => setChoice(card)}
-          />
-        ))}
-        <button type="button" className={`btn suit-btn ${choice === 'none' ? 'selected' : ''}`} aria-pressed={choice === 'none'} onClick={() => setChoice('none')}>
-          No trump
-        </button>
-      </div>
       <div className="btn-row">
+        {TRUMP_OPTIONS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            className={`btn suit-btn ${t === 'H' || t === 'D' ? 'red' : ''} ${selectedSuit === t ? 'selected' : ''}`}
+            aria-pressed={selectedSuit === t}
+            onClick={() => {
+              setSelectedSuit(t)
+              setBlindIndex(null)
+            }}
+          >
+            {t === 'none' ? 'No trump' : <><span className="suit-sym">{SUIT_SYMBOLS[t]}</span> {trumpName(t)}</>}
+          </button>
+        ))}
+      </div>
+
+      {canPickBlind && (
+        <>
+          <p className="muted small" style={{ margin: '12px 0 6px' }}>
+            Or pick from your next 4 cards face down:
+          </p>
+          <div className="btn-row blind-cards-row">
+            {[0, 1, 2, 3].map((idx) => (
+              <button
+                key={idx}
+                type="button"
+                className={`card-choice-btn ${blindIndex === idx ? 'selected' : ''}`}
+                onClick={() => {
+                  setBlindIndex(idx)
+                  setSelectedSuit(null)
+                }}
+                aria-label={`Face-down card ${idx + 1}`}
+                aria-pressed={blindIndex === idx}
+              >
+                <CardBack size="md" />
+                <span className="card-choice-label">Card {idx + 1}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      <div className="btn-row" style={{ marginTop: '12px' }}>
         <button
           type="button"
           className="btn primary"
-          disabled={disabled || choice === null}
-          onClick={() => choice && (choice === 'none' ? onConfirm('none') : onConfirm(suitOf(choice), choice))}
+          disabled={disabled || (selectedSuit === null && blindIndex === null)}
+          onClick={() => {
+            if (selectedSuit !== null) {
+              onConfirmSuit(selectedSuit)
+            } else if (blindIndex !== null && onConfirmBlind) {
+              onConfirmBlind(blindIndex)
+            }
+          }}
         >
-          {choice === null ? 'Pick a card or No trump'
-            : choice === 'none' ? 'Play with no trump'
-              : `Place ${shortCard(choice)} face down (trump: ${trumpName(suitOf(choice))})`}
+          {selectedSuit !== null
+            ? `Set trump: ${trumpName(selectedSuit)}`
+            : blindIndex !== null
+              ? `Pick Card ${blindIndex + 1} face down`
+              : 'Choose a suit or pick from next 4 cards'}
         </button>
       </div>
       <p className="muted small">Trump stays hidden until a player who can't follow suit asks for it.</p>

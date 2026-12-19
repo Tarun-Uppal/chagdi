@@ -131,15 +131,15 @@ export type GameAction =
   | { type: 'bid'; amount: number }
   | { type: 'pass' }
   | { type: 'halfCourt' }
-  /** In 28, a suit trump also names the card to place face down. */
-  | { type: 'chooseTrump'; trump: Trump; card?: Card }
+  /** In 28, a suit trump or no trump. */
+  | { type: 'chooseTrump'; trump: Trump | 'blind'; card?: Card; cardIndex?: number }
   /** 28: the full court declarer keeps the current hidden trump. */
   | { type: 'keepTrump' }
   /** 28: ask for the hidden trump when you can't follow suit. */
   | { type: 'revealTrump' }
   /** 28: show the King and Queen of trump together. */
   | { type: 'declareKQ' }
-  | { type: 'blindTrump' }
+  | { type: 'blindTrump'; cardIndex?: number }
   | { type: 'fullCourt' }
   | { type: 'noFullCourt' }
   | { type: 'play'; card: Card }
@@ -502,11 +502,15 @@ export function applyGameAction(room: Room, playerId: string, action: GameAction
     case 'pass': next = pass(g, seat); break
     case 'halfCourt': next = callHalfCourt(g, seat); break
     case 'chooseTrump':
+      if ((action.trump as string) === 'blind') {
+        next = chooseBlindTrump(g, seat, action.cardIndex, rng)
+        break
+      }
       if (!isTrump(action.trump)) fail('Unknown trump')
       if (action.card !== undefined && !isCard(action.card)) fail('Unknown card')
       next = chooseTrump(g, seat, action.trump, action.card)
       break
-    case 'blindTrump': next = chooseBlindTrump(g, seat); break
+    case 'blindTrump': next = chooseBlindTrump(g, seat, action.cardIndex, rng); break
     case 'fullCourt': next = callFullCourt(g, seat); break
     case 'noFullCourt': next = declineFullCourt(g, seat); break
     case 'play':
@@ -595,7 +599,7 @@ export function onlyLegalCard(game: GameState): Card | null {
 /** A new clock for the decision `key`, following the room's timer setting at this moment. */
 function newTimer(room: Room, g: GameState, key: string, now: number): TurnTimer {
   const isLeadingAfterTrick = g.trick.length === 0 && g.tricks.length > 0
-  const pauseMs = (RULES.timing as { trickPauseMs?: number }).trickPauseMs ?? 3000
+  const pauseMs = RULES.timing.trickPauseMs
   const trickLeadDelay = isLeadingAfterTrick ? pauseMs : 0
   if (onlyLegalCard(g) !== null) {
     // Autoplay works whether or not the turn timer is on.
@@ -675,10 +679,10 @@ export function timeoutMove(g: GameState, kind: 'turn' | 'autoplay', rng: Rng = 
       const seat = g.contract!.declarer
       const noted = noteTimeout(g, [seat], 'trump')
       if (!is28(g)) return chooseTrump(noted, seat, pick(SUITS, rng))
-      // 28: a full court declarer keeps the hidden trump; otherwise a random card goes face down.
+      // 28: a full court declarer keeps the hidden trump; otherwise picks a suit.
       if (g.phase === 'fullCourtTrump') return keepTrump(noted, seat)
       const card = pick(g.hands[seat], rng)
-      return chooseTrump(noted, seat, suitOf(card), card)
+      return chooseTrump(noted, seat, suitOf(card))
     }
     case 'fullCourtCall': {
       const seats = timedSeats(g)
