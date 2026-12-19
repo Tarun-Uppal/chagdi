@@ -1,0 +1,31 @@
+* General Gamekplay
+** DONE Timeout and pick random after ## time
+** DONE Toggle time (off by default)
+** DONE Reorganize the indo panel to emphasize actually important stuff
+*** Current Suit
+*** Trump
+*** Current Score
+*** Who played first in this round
+** DONE Autoplay if only one card is available to play
+** DONE Terminology hand??? Round instead
+** DONE Game should end if non-bidding team made 9-b tricks at any stage
+** DONE Teammate does not play in half-court
+
+* Logistics
+** DONE End game should keep the people in the same room (don't kick them out)
+** DONE Add a way to reset score when exiting lobby (keep same people)
+** TODO Add spectator abilities
+
+* DONE Make 4-player version
+
+* 28
+
+** DONE Trump selection is not working when picking a trump from the first 4 cards - card should not disappear
+** DONE Should not publicly say autoplay
+** DONE There should be a 2s pause after the last card in a hand is played to allow everyone to see everything
+** DONE Should display who won message in a non-blocking way
+** DONE Server disconnection is too agressive... probably decrease checking frequency and allow the game to continue even when somebody is disconnected
+** TODO Add dummy
+** Add perfect/imperfect bots?
+
+
