@@ -646,11 +646,17 @@ export function declineFullCourt(state: GameState, seat: number): GameState {
  * alone for their team: their teammates sit out, and each trick is the
  * declarer plus every opponent. Everyone plays in every other contract.
  */
-export function playingSeats(s: Pick<GameState, 'players' | 'contract'>): number[] {
+export function playingSeats(s: Pick<GameState, 'players' | 'contract'> & { variant?: Variant }): number[] {
   const all = Array.from({ length: s.players }, (_, seat) => seat)
   const c = s.contract
-  if (c?.type !== 'halfCourt') return all
-  return all.filter((seat) => seat === c.declarer || teamOfSeat(seat) !== c.team)
+
+  if (c?.type !== 'halfCourt' || s.variant === 'chagdi') {
+    return all
+  }
+
+  return all.filter(
+    (seat) => seat === c.declarer || teamOfSeat(seat) !== c.team
+  )
 }
 
 /** The declarer's teammates during a half court; empty otherwise. */

@@ -65,8 +65,9 @@ export function Table({ view, act, clockOffset }: Props) {
   const now = useNow(clockOffset, 250)
   const secs = secondsLeft(g, now)
   const timedSeats = new Set(secs === null ? [] : g.timer!.seats)
-  // Half court: the declarer plays alone and their teammates sit out.
-  const soloPhase = g.contract?.type === 'halfCourt' && (g.activePhase === 'halfCourtTrump' || g.activePhase === 'halfCourtPlay')
+  // Half Court: everyone plays in Chagdi; the declarer's teammate sits out in 28.
+  const halfCourtPhase = g.contract?.type === 'halfCourt' && (g.activePhase === 'halfCourtTrump' || g.activePhase === 'halfCourtPlay')
+  const soloPhase = g.variant === 'twentyEight' && halfCourtPhase
   const sittingOut = new Set(soloPhase ? g.sittingOut : [])
   const iSitOut = sittingOut.has(me)
 
@@ -111,7 +112,11 @@ export function Table({ view, act, clockOffset }: Props) {
               )}
             </>
           )}
-          {soloPhase && <div className="solo-line">Half court: {names.name(g.contract!.declarer)} plays alone</div>}
+          {halfCourtPhase && (
+            <div className="solo-line">
+              {g.variant === 'chagdi' ? 'Half court: everyone plays': `Half court: ${names.name(g.contract!.declarer)} plays alone`}
+              </div>
+            )}
           {autoNotice && <div key={autoNotice.key} className="auto-notice" role="status">{autoNotice.text}</div>}
           <HostMenu view={view} act={act} />
         </header>
@@ -329,19 +334,26 @@ function useEventEffects(roundNo: number, events: GameEvent[], names: Names, vie
       let text: string | null = null
       let tone: Banner['tone'] = 'big'
       switch (e.type) {
-        case 'halfCourt': text = `${names.label(e.seat)} (${teamOf(e.seat)}) called Half court`; break
+        case 'halfCourt': text = g?.variant === 'chagdi' ? `${names.label(e.seat)} (${teamOf(e.seat)}) called Half court - everyone plays`: `${names.label(e.seat)} (${teamOf(e.seat)}) called Half court - ${names.name(e.seat)} plays alone`
+          break
         case 'fullCourt': text = `${names.label(e.seat)} (${teamOf(e.seat)}) called Full court`; break
         case 'blindTrump': text = `${names.label(e.seat)} bid ${forcedBid} (compulsory) - blind trump`; break
         case 'trump':
-          if (e.contractType === 'halfCourt') text = `Half court: ${names.name(e.seat)} plays alone - ${trumpName(e.trump)}`
+          if (e.contractType === 'halfCourt') {
+            text = g?.variant === 'chagdi' ? `Half court: everyone plays - ${trumpName(e.trump)}`: `Half court: ${names.name(e.seat)} plays alone - ${trumpName(e.trump)}`
+          }
           else if (e.contractType === 'fullCourt') text = `${names.label(e.seat)} (${teamOf(e.seat)}) called Full court - ${trumpName(e.trump)}`
           else if (e.forced) text = `${names.label(e.seat)} bid ${forcedBid} (compulsory) - chose ${trumpName(e.trump)}`
           else { text = `${names.label(e.seat)} chose ${trumpName(e.trump)} as trump`; tone = 'info' }
           break
         case 'trumpHidden':
           if (e.kept) text = `${names.label(e.seat)} called Full court - keeping the hidden trump`
-          else if (e.contractType === 'halfCourt') text = `Half court: ${names.name(e.seat)} plays alone - trump is hidden`
-          else if (e.contractType === 'fullCourt') text = `${names.label(e.seat)} called Full court - new hidden trump`
+          else if (e.contractType === 'halfCourt') {
+            text = g?.variant === 'chagdi' ? 'Half court: everyone plays - trump is hidden': `Half court: ${names.name(e.seat)} plays alone - trump is hidden`
+          }
+          else if (e.contractType === 'fullCourt') {
+            text = `${names.label(e.seat)} called Full court - new hidden trump`
+          }
           else if (e.seat === g?.mySeat && g?.twentyEight?.myHiddenTrump?.card) {
             text = `You picked ${shortCard(g.twentyEight.myHiddenTrump.card)} as your hidden trump (face down)`
             tone = 'info'
